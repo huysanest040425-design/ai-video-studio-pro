@@ -1,0 +1,93 @@
+name: windows-g11
+# Thử AI VIDEO STUDIO PRO trên Windows cô lập (máy ảo GitHub, dữ liệu giả), 0 đồng.
+# Chỉ chạy khi bấm tay hoặc khi đẩy lên nhánh ci-windows. Không có bí mật, không đăng gì ra ngoài.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag cần thử"
+        default: "v0.1.8"
+  push:
+    branches: [ci-windows]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      TAG: ${{ github.event.inputs.tag || 'v0.1.8' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: FFmpeg (gói choco công khai, miễn phí)
+        shell: powershell
+        run: |
+          choco install ffmpeg -y --no-progress
+          ffmpeg -version | Select-Object -First 1
+      - name: Tạo gói từ đúng tag vào thư mục có dấu, khoảng trắng, nháy đơn
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $base = Join-Path $env:RUNNER_TEMP "Thư mục thử O'Brien có dấu"
+          New-Item -ItemType Directory -Force -Path $base | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP "goi.zip"
+          git archive --format=zip --prefix="AI_VIDEO_STUDIO_PRO_$env:TAG/" -o $zip $env:TAG
+          Expand-Archive -LiteralPath $zip -DestinationPath $base -Force
+          $app = Join-Path $base "AI_VIDEO_STUDIO_PRO_$env:TAG"
+          "APP_DIR=$app" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # đối chiếu từng tệp với danh sách hash của bản phát hành
+          $want = @{}
+          Get-Content -LiteralPath "ci\FILES_SHA256_$($env:TAG.TrimStart('v')).txt" | ForEach-Object {
+            $h, $p = $_ -split '\s+', 2; $want[$p.Trim().TrimStart('.','/').Replace('/','\')] = $h }
+          $bad = 0
+          foreach ($k in $want.Keys) {
+            $f = Join-Path $app $k
+            $got = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $want[$k]) { Write-Host "SAI HASH: $k"; $bad++ }
+          }
+          "Đối chiếu hash: $($want.Count) tệp, sai $bad" | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP "HASH_CHECK.txt")
+          if ($bad -ne 0) { exit 1 }
+      - name: Quét Microsoft Defender (cập nhật chữ ký trước)
+        shell: powershell
+        continue-on-error: true
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "DEFENDER_LOG.txt"
+          "Thời điểm: $(Get-Date -Format o)" | Out-File $out -Encoding utf8
+          try { Update-MpSignature -ErrorAction Stop; "Đã cập nhật chữ ký" | Out-File $out -Append -Encoding utf8 } catch { "Không cập nhật được chữ ký: $_" | Out-File $out -Append -Encoding utf8 }
+          Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | Format-List | Out-File $out -Append -Encoding utf8
+          $zip = Join-Path $env:RUNNER_TEMP "goi.zip"
+          foreach ($p in @($zip, $env:APP_DIR)) {
+            try { Start-MpScan -ScanType CustomScan -ScanPath $p -ErrorAction Stop; "Đã quét: $p" | Out-File $out -Append -Encoding utf8 } catch { "Không quét được $p : $_" | Out-File $out -Append -Encoding utf8 }
+          }
+          $t = Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.Resources -match [regex]::Escape($env:RUNNER_TEMP) }
+          if ($t) { "PHÁT HIỆN:"; $t | Format-List | Out-File $out -Append -Encoding utf8 } else { "Không phát hiện mối đe dọa trong thư mục thử" | Out-File $out -Append -Encoding utf8 }
+          Get-Content $out
+      - name: Chạy KIEM_TRA_MAY.ps1 bằng Windows PowerShell 5.1
+        shell: cmd
+        run: |
+          cd /d "%APP_DIR%"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\KIEM_TRA_MAY.ps1 -NoPause
+          echo EXIT_CODE=%ERRORLEVEL%>> "%RUNNER_TEMP%\HASH_CHECK.txt"
+          exit /b %ERRORLEVEL%
+      - name: Lấy nhật ký
+        if: always()
+        shell: powershell
+        run: |
+          $o = Join-Path $env:RUNNER_TEMP "logs"; New-Item -ItemType Directory -Force -Path $o | Out-Null
+          Copy-Item -Path (Join-Path $env:APP_DIR "docs\*") -Destination $o -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "DEFENDER_LOG.txt"), (Join-Path $env:RUNNER_TEMP "HASH_CHECK.txt") -Destination $o -ErrorAction SilentlyContinue
+          "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)" | Out-File (Join-Path $o "ENV.txt") -Encoding utf8
+          "PowerShell 5.1: $(powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')" | Out-File (Join-Path $o "ENV.txt") -Append -Encoding utf8
+          "Tag: $env:TAG  Commit: $(git rev-list -n1 $env:TAG)" | Out-File (Join-Path $o "ENV.txt") -Append -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-logs-${{ env.TAG }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 30
