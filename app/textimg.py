@@ -5,23 +5,54 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-CANDIDATES = [
-    r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\arial.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-]
+VN_SAMPLE = "ẠẶẬỆỘỢỰữỹđĐơư"
+
+
+def _candidates():
+    win = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+    wf = Path(win) / "Fonts"
+    return [wf / "segoeuib.ttf", wf / "segoeui.ttf", wf / "arialbd.ttf", wf / "arial.ttf", wf / "tahoma.ttf",
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"), Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf")]
+
+
+def has_vietnamese(font_path) -> bool:
+    """Font có đủ glyph tiếng Việt không (so với ký tự chắc chắn thiếu)."""
+    try:
+        f = ImageFont.truetype(str(font_path), 40)
+    except Exception:
+        return False
+    missing = f.getmask("\U0010FFFD").getbbox()
+    for ch in VN_SAMPLE:
+        if f.getmask(ch).getbbox() == missing:
+            return False
+    return True
+
+
+_cache = {}
 
 
 def find_font(override=None):
-    for p in ([override] if override else []) + [os.environ.get("AIVSP_FONT")] + CANDIDATES:
-        if p and Path(p).is_file():
-            return p
+    key = override or ""
+    if key in _cache:
+        return _cache[key]
+    for p in ([override] if override else []) + [os.environ.get("AIVSP_FONT")] + _candidates():
+        if p and Path(p).is_file() and has_vietnamese(p):
+            _cache[key] = str(p)
+            return str(p)
+    _cache[key] = None
     return None
 
 
 def _font(size, path=None):
     fp = find_font(path)
-    return ImageFont.truetype(fp, size) if fp else ImageFont.load_default()
+    if not fp:
+        raise RuntimeError("Không có font hỗ trợ tiếng Việt; đặt biến AIVSP_FONT tới tệp .ttf")
+    return ImageFont.truetype(fp, size)
+
+
+class CaptionTooLong(ValueError):
+    pass
 
 
 def wrap(text, font, max_w, draw):
@@ -38,17 +69,25 @@ def wrap(text, font, max_w, draw):
     return lines
 
 
-def caption_overlay(text, w, h, out_path, font_path=None, position="bottom"):
-    """PNG trong suốt kích thước w x h, chữ trong vùng an toàn."""
+def caption_overlay(text, w, h, out_path, font_path=None, position="bottom", max_lines=4):
+    """PNG trong suốt w x h, chữ trong vùng an toàn. Tự thu nhỏ chữ; không bao giờ cắt bớt nội dung."""
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     if not text:
         img.save(out_path)
         return out_path
     d = ImageDraw.Draw(img)
-    size = max(28, int(min(w, h) * 0.055))
-    font = _font(size, font_path)
     max_w = int(w * 0.84)
-    lines = wrap(text, font, max_w, d)[:4]
+    size = max(28, int(min(w, h) * 0.055))
+    min_size = max(20, int(min(w, h) * 0.03))
+    while True:
+        font = _font(size, font_path)
+        lines = wrap(text, font, max_w, d)
+        too_wide = any(d.textlength(l, font=font) > max_w for l in lines)
+        if len(lines) <= max_lines and not too_wide:
+            break
+        if size <= min_size:
+            raise CaptionTooLong(f"Phụ đề quá dài để hiển thị trọn vẹn ({len(text)} ký tự): '{text[:40]}…'")
+        size -= 2
     lh = int(size * 1.3)
     box_h = lh * len(lines) + size
     y0 = int(h * 0.70) - box_h // 2 if position == "bottom" else int(h * 0.12)

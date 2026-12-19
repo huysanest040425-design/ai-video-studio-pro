@@ -1,47 +1,55 @@
-"""Kiểm thử tương ứng ma trận T01-T20 trong hồ sơ kỹ thuật (phần áp dụng cho G0-G1)."""
+"""Kiểm thử theo ma trận T01-T20 (phần áp dụng cho G0-G1.1) và các lỗi ChatGPT nêu ở phiếu T-20261219-003."""
 import json
-import sqlite3
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from app import jobs, qa, doctor
-from app.assets import import_asset, sha256_file
-from app.demo import make_demo_assets, demo_manifest
-from app.manifest import validate, ManifestError
+from app import jobs, qa, doctor, render
 from app import ffmpeg as ff
+from app.assets import import_asset, sha256_file, set_rights, AssetError, verify_asset
+from app.demo import make_demo_assets, demo_manifest, tone_wav
+from app.manifest import validate, ManifestError
+from app.textimg import demo_image, caption_overlay, CaptionTooLong
 
 
-def _small(ids, aspect="9:16", pid="t"):
+def _small(ids, aspect="9:16", pid="t", n=2, ms=1000):
     m = demo_manifest(ids, aspect, pid)
-    m["scenes"] = [dict(s, duration_ms=1000) for s in m["scenes"][:2]]
+    m["scenes"] = [dict(s, duration_ms=ms) for s in m["scenes"][:n]]
     return m
 
 
-def test_T01_doctor_runs(env):
+def _qa(out):
+    return json.loads((Path(out) / "qa_report.json").read_text(encoding="utf-8"))
+
+
+def test_T01_doctor_ready_with_mini_render(env):
     r = doctor.check()
-    assert r["ffmpeg"] and r["unicode_path_ok"] and r["font"]
+    assert r["ready"], r["problems"]
+    assert r["mini_render_ok"] and r["unicode_path_ok"] and r["font"] and r["python_ok"]
+    assert not r["encoders_missing"] and not r["filters_missing"]
 
 
-def test_T03_three_formats_offline(env):
+@pytest.mark.parametrize("aspect,size", [("9:16", (1080, 1920)), ("16:9", (1920, 1080)), ("4:5", (1080, 1350)), ("1:1", (1080, 1080))])
+def test_T03_four_formats_offline_playable(env, aspect, size):
     db, home = env
     ids = make_demo_assets(db, home)
-    sizes = {"9:16": (1080, 1920), "16:9": (1920, 1080), "4:5": (1080, 1350)}
-    for asp, (w, h) in sizes.items():
-        jid, _ = jobs.enqueue(db, home, _small(ids, asp, "fmt-" + asp.replace(":", "x")))
-        out = Path(jobs.run_job(db, home, jid))
-        for f in jobs.EXPORT_FILES:
-            assert (out / f).exists(), f
-        v = [s for s in ff.probe(out / "video.mp4")["streams"] if s["codec_type"] == "video"][0]
-        assert (v["width"], v["height"]) == (w, h)
-        rep = json.loads((out / "qa_report.json").read_text(encoding="utf-8"))
-        assert rep["technical_pass"], rep
-        assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "waiting_review"
+    jid, _ = jobs.enqueue(db, home, _small(ids, aspect, "fmt-" + aspect.replace(":", "x")))
+    out = Path(jobs.run_job(db, home, jid))
+    for f in jobs.EXPORT_FILES:
+        assert (out / f).exists(), f
+    v = [s for s in ff.probe(out / "video.mp4")["streams"] if s["codec_type"] == "video"][0]
+    assert (v["width"], v["height"]) == size
+    assert ff.analyze(["-v", "error", "-i", str(out / "video.mp4"), "-f", "null", "-"]).strip() == ""
+    rep = _qa(out)
+    assert rep["technical_pass"], rep["checks"]
+    assert any(c["name"].startswith("Độ to") and c["status"] == "PASS" for c in rep["checks"])
+    assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "waiting_review"
 
 
 def test_T04_dedupe_and_source_untouched(env, tmp_path):
     db, home = env
-    from app.textimg import demo_image
     p = demo_image(tmp_path / "a.png", 200, 200, "A")
     before = sha256_file(p)
     a1, new1 = import_asset(db, home, p)
@@ -52,115 +60,306 @@ def test_T04_dedupe_and_source_untouched(env, tmp_path):
     assert sha256_file(p) == before
 
 
-def test_manifest_validation(env):
+def test_asset_must_be_real_media_and_rights_enum(env, tmp_path):
+    db, home = env
+    fake = tmp_path / "gia.png"
+    fake.write_bytes(b"khong phai anh")
+    with pytest.raises(AssetError):
+        import_asset(db, home, fake)
+    fake_mp4 = tmp_path / "gia.mp4"
+    fake_mp4.write_bytes(b"\x00" * 100)
+    with pytest.raises(AssetError):
+        import_asset(db, home, fake_mp4)
+    p = demo_image(tmp_path / "ok.png", 100, 100, "B")
+    with pytest.raises(AssetError):
+        import_asset(db, home, p, rights_status="tu-cho")
+    with pytest.raises(AssetError):
+        import_asset(db, home, p, rights_status="owned")  # thiếu chủ sở hữu + chứng từ
+    aid, _ = import_asset(db, home, p)
+    with pytest.raises(AssetError):
+        set_rights(db, aid, "licensed")
+    set_rights(db, aid, "licensed", holder="Sanest", evidence="hop-dong-01.pdf")
+
+
+def test_tampered_asset_detected_and_restored(env, tmp_path):
+    db, home = env
+    p = demo_image(tmp_path / "c.png", 120, 120, "C")
+    aid, _ = import_asset(db, home, p)
+    stored = Path(db.one("SELECT stored_path FROM assets WHERE id=?", (aid,))["stored_path"])
+    stored.chmod(0o644)
+    stored.write_bytes(b"hong")
+    with pytest.raises(AssetError):
+        verify_asset(db, aid)
+    aid2, new = import_asset(db, home, p)  # nhập lại từ nguồn tin cậy -> khôi phục
+    assert aid2 == aid and not new
+    verify_asset(db, aid)
+
+
+@pytest.mark.parametrize("bad", ["../thoat", "..\\thoat", "a/b", "CON", "nul", "LPT1", "", "x" * 49, "có-dấu", "a b", "a'b"])
+def test_P0_unsafe_ids_rejected(env, bad):
     db, home = env
     ids = make_demo_assets(db, home)
-    m = _small(ids)
-    m["scenes"][0]["duration_ms"] = 0
+    m = _small(ids, pid="ok")
+    m["project_id"] = bad
     with pytest.raises(ManifestError):
         validate(m)
-    m = _small(ids)
-    m["budget_vnd"] = 50000
-    with pytest.raises(ManifestError, match="duyệt"):
+    m = _small(ids, pid="ok")
+    m["scenes"][0]["id"] = bad
+    with pytest.raises(ManifestError):
         validate(m)
-    m = _small(ids)
-    m["scenes"][0]["visual_asset_id"] = 9999
-    with pytest.raises(ManifestError, match="không tồn tại"):
-        validate(m, lambda i: db.one("SELECT 1 FROM assets WHERE id=?", (i,)) is not None)
 
 
-def test_T06_rights_unknown_blocks_commercial(env, tmp_path):
+@pytest.mark.parametrize("col", ["red", "0x12345", "0x1234567", "black:s=10x10,drawtext", "#zzzzzz", "0x123456'"])
+def test_P0_background_color_injection_rejected(env, col):
     db, home = env
-    from app.textimg import demo_image
+    ids = make_demo_assets(db, home)
+    m = _small(ids, pid="mau")
+    m["scenes"][0]["background"] = col
+    with pytest.raises(ManifestError):
+        validate(m)
+
+
+def test_manifest_validation_misc(env):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    for mutate, msg in [
+        (lambda m: m["scenes"][0].update(duration_ms=0), "duration"),
+        (lambda m: m.update(budget_vnd=50000), "duyệt"),
+        (lambda m: m["scenes"][0].update(visual_asset_id=9999), "không tồn tại"),
+        (lambda m: m["scenes"][1].update(id=m["scenes"][0]["id"]), "trùng"),
+        (lambda m: m["scenes"][0].pop("id"), "id cảnh"),
+        (lambda m: m["format"].update(fps=1000), "fps"),
+        (lambda m: m.update(la="x"), "không hỗ trợ"),
+        (lambda m: m["scenes"][0].update(duration_ms=True), "duration"),
+    ]:
+        m = _small(ids, pid="v")
+        mutate(m)
+        with pytest.raises(ManifestError, match=msg):
+            validate(m, lambda i: db.one("SELECT 1 FROM assets WHERE id=?", (i,)) is not None)
+
+
+def test_T06_rights_unknown_blocks_commercial_approval(env, tmp_path):
+    db, home = env
     aid, _ = import_asset(db, home, demo_image(tmp_path / "x.png", 400, 400, "X"))  # quyền unknown
     m = {"schema": 1, "project_id": "rights", "title": "Thử quyền", "format": {"aspect": "1:1"},
          "scenes": [{"id": "s1", "duration_ms": 1000, "visual_asset_id": aid, "caption": "Xin chào"}], "budget_vnd": 0}
     jid, _ = jobs.enqueue(db, home, m)
-    rep = json.loads((Path(jobs.run_job(db, home, jid)) / "qa_report.json").read_text(encoding="utf-8"))
+    out = jobs.run_job(db, home, jid)
+    rep = _qa(out)
     assert rep["technical_pass"] and not rep["commercial_ok"]
+    with pytest.raises(ValueError, match="thương mại"):
+        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
+    jobs.approve(db, jid, "Anh Huy", "technical", confirm=True)
+    assert not jobs.verify_approval(out, "commercial") and jobs.verify_approval(out, "technical")
 
 
 def test_T07_batch_isolates_failure(env, tmp_path):
     db, home = env
     ids = make_demo_assets(db, home)
-    bad = tmp_path / "hong.mp4"
-    bad.write_bytes(b"day khong phai video")
-    bid, _ = import_asset(db, home, bad)
+    vid, _ = import_asset(db, home, tone_wav(tmp_path / "v.wav", 0.5), rights_status="owned", holder="Huy", evidence="tu-thu")
     for i in range(4):
         m = _small(ids, pid=f"b{i}")
         m["title"] = f"Video {i}"
         jobs.enqueue(db, home, m)
     m = _small(ids, pid="b-hong")
-    m["scenes"][0]["visual_asset_id"] = bid
+    m["scenes"][0]["visual_asset_id"] = vid  # tài sản âm thanh đặt làm hình -> lỗi vĩnh viễn
     jobs.enqueue(db, home, m)
     res = jobs.run_pending(db, home)
     oks = [k for k, (s, _) in res.items() if s == "ok"]
     errs = [k for k, (s, _) in res.items() if s == "error"]
     assert len(oks) == 4 and len(errs) == 1
-    row = db.one("SELECT status, error FROM jobs WHERE id=?", (errs[0],))
-    assert row["error"]
+    row = db.one("SELECT status, error, attempt FROM jobs WHERE id=?", (errs[0],))
+    assert row["status"] == "failed" and row["error"] and row["attempt"] == 1
 
 
-def test_idempotent_enqueue(env):
+def test_P1_enqueue_snapshot_and_dedupe(env):
     db, home = env
     ids = make_demo_assets(db, home)
     a, n1 = jobs.enqueue(db, home, _small(ids, pid="same"))
     b, n2 = jobs.enqueue(db, home, _small(ids, pid="same"))
     assert a == b and n1 and not n2
+    m2 = _small(ids, pid="same")
+    m2["scenes"][0]["caption"] = "Nội dung mới"
+    c, n3 = jobs.enqueue(db, home, m2)
+    assert n3 and c != a
+    snap_a = json.loads(db.one("SELECT manifest_json FROM jobs WHERE id=?", (a,))["manifest_json"])
+    snap_c = json.loads(db.one("SELECT manifest_json FROM jobs WHERE id=?", (c,))["manifest_json"])
+    assert snap_a["scenes"][0]["caption"] != snap_c["scenes"][0]["caption"]
+    out_c = jobs.run_job(db, home, c)
+    assert "Nội dung mới" in Path(out_c, "subtitles.srt").read_text(encoding="utf-8")
 
 
-def test_T08_resume_after_crash(env):
+def test_P1_atomic_claim_two_workers(env):
+    db, home = env
+    from app.storage import DB
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="claim"))
+    db2 = DB(db.path)
+    results = []
+    barrier = threading.Barrier(2)
+
+    def go(d, w):
+        barrier.wait()
+        results.append(jobs.claim(d, jid, w))
+    t = [threading.Thread(target=go, args=(db, "w1")), threading.Thread(target=go, args=(db2, "w2"))]
+    [x.start() for x in t]
+    [x.join() for x in t]
+    assert sorted(results) == [False, True]
+    with pytest.raises(jobs.NotClaimed):
+        jobs.run_job(db, home, jid, worker="w3")
+    db2.close()
+
+
+def test_T08_resume_reuses_checkpoints(env):
     db, home = env
     ids = make_demo_assets(db, home)
-    jid, _ = jobs.enqueue(db, home, _small(ids, pid="crash"))
-    calls = {"n": 0}
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="crash", n=3))
 
-    def cancel_after_first():
-        calls["n"] += 1
-        return calls["n"] > 1
+    def cancel_after_first_scene():
+        return db.one("SELECT COUNT(*) n FROM job_steps WHERE job_id=? AND status='succeeded'", (jid,))["n"] >= 1
     with pytest.raises(jobs.Cancelled):
-        jobs.run_job(db, home, jid, should_cancel=cancel_after_first)
-    done = db.q("SELECT step FROM job_steps WHERE job_id=? AND status='succeeded'", (jid,))
-    assert len(done) == 1
-    # mô phỏng app bị tắt giữa chừng: job kẹt 'running' với lease đã hết hạn
-    db.x("UPDATE jobs SET status='running', lease_until=0 WHERE id=?", (jid,))
+        jobs.run_job(db, home, jid, should_cancel=cancel_after_first_scene)
+    done = {r["step"]: (r["finished_at"], r["output_sha256"]) for r in
+            db.q("SELECT step, finished_at, output_sha256 FROM job_steps WHERE job_id=? AND status='succeeded'", (jid,))}
+    assert len(done) >= 1
+    # mô phỏng mất điện: job kẹt 'running', lease đã hết hạn
+    db.x("UPDATE jobs SET status='running', lease_until=0, worker_id='chet' WHERE id=?", (jid,))
     assert jobs.recover_stale(db) == 1
     res = jobs.run_pending(db, home)
     assert res[jid][0] == "ok"
-    first = db.one("SELECT started_at FROM job_steps WHERE job_id=? ORDER BY id LIMIT 1", (jid,))
-    assert first is not None
+    for step, (fin, h) in done.items():
+        r = db.one("SELECT finished_at, output_sha256 FROM job_steps WHERE job_id=? AND step=?", (jid, step))
+        assert r["finished_at"] == fin and r["output_sha256"] == h, f"bước {step} bị làm lại"
+
+
+def test_P1_cancel_within_5s_during_long_render(env):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    m = _small(ids, pid="dai", n=1, ms=60000)
+    jid, _ = jobs.enqueue(db, home, m)
+    flag = {"stop": False}
+    t = threading.Timer(1.5, lambda: flag.update(stop=True))
+    t.start()
+    t0 = time.monotonic()
+    with pytest.raises(jobs.Cancelled):
+        jobs.run_job(db, home, jid, should_cancel=lambda: flag["stop"])
+    assert time.monotonic() - t0 < 1.5 + 5
+    assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "canceled"
+
+
+def test_P1_timeout_kills_ffmpeg(tmp_path):
+    t0 = time.monotonic()
+    with pytest.raises(ff.FFmpegTimeout):
+        ff.run(["-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30", "-t", "600", "-c:v", "libx264", str(tmp_path / "x.mp4")], timeout=2)
+    assert time.monotonic() - t0 < 8
+
+
+def test_P1_transient_retry_capped_at_3(env, monkeypatch):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="retry", n=1))
+    calls = {"n": 0}
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        raise ff.FFmpegTimeout("giả lập quá thời gian")
+    monkeypatch.setattr(render, "render_scene", flaky)
+    monkeypatch.setattr(jobs.time, "sleep", lambda s: None)
+    res = jobs.run_pending(db, home)
+    assert calls["n"] == 3
+    row = db.one("SELECT status, attempt FROM jobs WHERE id=?", (jid,))
+    assert row["status"] == "failed" and row["attempt"] == 3 and res[jid][0] == "error"
 
 
 def test_T18_forbidden_claims_detected():
-    hits = qa.scan_claims(["Giảm giá 30% chỉ 450.000đ", "Yến giúp tăng đề kháng", "Món quà ý nghĩa"])
+    hits = qa.scan_claims(["Giảm giá 30% chỉ 450.000đ", "Yến giúp tăng đề kháng", "Bồi bổ cơ thể", "Món quà ý nghĩa", "Giá 450k"])
     labels = {h["label"] for h in hits}
-    assert {"phần trăm/ưu đãi", "giá tiền", "công dụng sức khỏe"} <= labels
+    assert {"phần trăm/ưu đãi", "giá tiền", "công dụng sức khỏe", "ưu đãi"} <= labels
+    assert len([h for h in hits if h["in"] == "Bồi bổ cơ thể"]) == 1
     assert not qa.scan_claims(["Hộp quà trao yêu thương"])
 
 
-def test_T18_claim_in_video_fails_qa(env):
+def test_T18_claim_fails_qa_and_manifest_cannot_self_approve(env):
     db, home = env
     ids = make_demo_assets(db, home)
     m = _small(ids, pid="claim")
     m["scenes"][1]["caption"] = "Chỉ 450.000đ, giảm 20%"
+    m["approved_claims"] = ["Chỉ 450.000đ, giảm 20%"]
     jid, _ = jobs.enqueue(db, home, m)
-    jobs.run_job(db, home, jid)
+    out = jobs.run_job(db, home, jid)
+    rep = _qa(out)
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "failed"
+    assert any("bỏ qua" in w for w in rep["warnings"])
 
 
-def test_approval_records_hash(env):
+def test_approved_claim_with_evidence_passes(env):
+    db, home = env
+    (home / "config").mkdir(exist_ok=True)
+    (home / "config" / "approved_claims.json").write_text(json.dumps([
+        {"text": "Giá 450.000đ áp dụng Tết 2027", "approved_by": "Anh Huy", "approved_on": "2026-12-19", "evidence": "tin nhắn duyệt"}],
+        ensure_ascii=False), encoding="utf-8")
+    ids = make_demo_assets(db, home)
+    m = _small(ids, pid="duyetgia")
+    m["scenes"][1]["caption"] = "Giá 450.000đ áp dụng Tết 2027"
+    jid, _ = jobs.enqueue(db, home, m)
+    assert _qa(jobs.run_job(db, home, jid))["technical_pass"]
+
+
+def test_P1_approval_requires_confirm_and_detects_tamper(env):
     db, home = env
     ids = make_demo_assets(db, home)
     jid, _ = jobs.enqueue(db, home, _small(ids, pid="duyet"))
     out = Path(jobs.run_job(db, home, jid))
-    jobs.approve(db, jid)
-    ap = json.loads((out / "approval.json").read_text(encoding="utf-8"))
-    assert ap["video_sha256"] == sha256_file(out / "video.mp4")
     with pytest.raises(ValueError):
-        jobs.approve(db, jid)
+        jobs.approve(db, jid, "Anh Huy", confirm=False)
+    with pytest.raises(ValueError):
+        jobs.approve(db, jid, "  ", confirm=True)
+    jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
+    assert jobs.verify_approval(out, "commercial")
+    (out / "caption.txt").write_text("sửa sau khi duyệt", encoding="utf-8")
+    assert not jobs.verify_approval(out, "commercial")
+    with pytest.raises(ValueError, match="thay đổi"):
+        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
 
 
-def test_T17_csv_batch_and_vietnamese_paths(env, tmp_path):
+def test_P1_srt_parser_catches_bad_files(env, tmp_path):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    m = _small(ids)
+    p = tmp_path / "a.srt"
+    p.write_text("", encoding="utf-8")
+    assert qa.check_srt(p, m)  # rỗng trong khi có phụ đề -> lỗi
+    p.write_text("1\n00:00:00,000 -> 00:00:01,000\nSai mũi tên\n", encoding="utf-8")
+    assert qa.check_srt(p, m)
+    render.write_srt(m, p)
+    assert qa.check_srt(p, m) == []
+
+
+def test_P1_long_caption_shrinks_or_refuses_never_truncates(tmp_path):
+    long_ok = "Tết đoàn viên, gửi trao yêu thương qua từng món quà nhỏ xinh dành tặng ông bà cha mẹ và những người thân yêu nhất"
+    caption_overlay(long_ok, 1080, 1920, tmp_path / "a.png")
+    with pytest.raises(CaptionTooLong):
+        caption_overlay("Chữ rất dài " * 40, 1080, 1080, tmp_path / "b.png")
+
+
+def test_P1_apostrophe_and_vietnamese_paths(tmp_path, monkeypatch):
+    home = tmp_path / "Thư mục của O'Brien có dấu"
+    monkeypatch.setenv("AIVSP_HOME", str(home))
+    from app.paths import data_home
+    from app.storage import DB
+    h = data_home()
+    db = DB(h / "db" / "s.sqlite3")
+    src = demo_image(tmp_path / "ảnh của O'Brien.png", 300, 300, "OB")
+    aid, _ = import_asset(db, h, src)
+    m = {"schema": 1, "project_id": "obrien", "title": "Thử", "format": {"aspect": "4:5"},
+         "scenes": [{"id": "s1", "duration_ms": 800, "visual_asset_id": aid, "caption": "Tên có dấu nháy ' vẫn chạy"},
+                    {"id": "s2", "duration_ms": 800, "caption": "Cảnh hai"}], "budget_vnd": 0}
+    jid, _ = jobs.enqueue(db, h, m)
+    assert _qa(jobs.run_job(db, h, jid))["technical_pass"]
+    db.close()
+
+
+def test_T17_csv_batch_formula_not_executed(env, tmp_path):
     db, home = env
     from app.cli import batch_manifests
     csvp = tmp_path / "danh sách video.csv"
@@ -175,15 +374,27 @@ def test_T17_csv_batch_and_vietnamese_paths(env, tmp_path):
     assert all(s == "ok" for s, _ in res.values())
 
 
+def test_cli_exit_codes(env, tmp_path):
+    from app.cli import main
+    db, home = env
+    good = {"schema": 1, "project_id": "cli-ok", "title": "Ổn", "format": {"aspect": "1:1"},
+            "scenes": [{"id": "s1", "duration_ms": 800, "caption": "Xin chào"}], "budget_vnd": 0}
+    bad = dict(good, project_id="cli-bad", scenes=[{"id": "s1", "duration_ms": 800, "caption": "Giảm 50% hôm nay"}])
+    (tmp_path / "g.json").write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "b.json").write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+    assert main(["render", str(tmp_path / "g.json")]) == 0
+    assert main(["render", str(tmp_path / "b.json")]) == 1
+    assert main(["approve", "1", "--nguoi-duyet", "Anh Huy"]) == 1  # thiếu --xac-nhan
+    assert main(["approve", "1", "--nguoi-duyet", "Anh Huy", "--xac-nhan"]) == 0
+
+
 def test_voice_track_and_loudness(env, tmp_path):
     db, home = env
-    from app.demo import tone_wav
     ids = make_demo_assets(db, home)
-    vid, _ = import_asset(db, home, tone_wav(tmp_path / "giong.wav", seconds=0.7), rights_status="owned")
+    vid, _ = import_asset(db, home, tone_wav(tmp_path / "giong.wav", seconds=0.7), rights_status="owned", holder="Huy", evidence="tu-thu")
     m = _small(ids, pid="voice")
     m["scenes"][0]["voice_asset_id"] = vid
     m.pop("music_asset_id")
     jid, _ = jobs.enqueue(db, home, m)
-    out = Path(jobs.run_job(db, home, jid))
-    rep = json.loads((out / "qa_report.json").read_text(encoding="utf-8"))
+    rep = _qa(jobs.run_job(db, home, jid))
     assert rep["technical_pass"], rep["checks"]

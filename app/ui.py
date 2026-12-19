@@ -1,13 +1,15 @@
 """Giao diện Windows (PySide6). Tác vụ nặng chạy ở luồng nền, tiến độ là tiến độ thật của job."""
 import json
 import os
+import re
 import sys
+import unicodedata
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                               QInputDialog, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QSpinBox)
 
 from . import APP_NAME, __version__, doctor, jobs
@@ -46,6 +48,12 @@ class Worker(QThread):
         try:
             out = jobs.run_job(db, self.home, self.jid, lambda p, m: self.progress.emit(p, m), lambda: self._cancel)
             self.finished_ok.emit(out)
+        except jobs.NotClaimed:
+            row = db.one("SELECT status, output_dir FROM jobs WHERE id=?", (self.jid,))
+            if row["status"] in ("waiting_review", "succeeded"):
+                self.finished_ok.emit(row["output_dir"])
+            else:
+                self.failed.emit(f"Việc này đang ở trạng thái {row['status']}")
         except jobs.Cancelled:
             self.failed.emit("Đã hủy theo yêu cầu.")
         except Exception as e:
@@ -177,12 +185,27 @@ class Main(QMainWindow):
         f, _ = QFileDialog.getOpenFileName(self, "Chọn nhạc nền", "", "Âm thanh (*.mp3 *.wav *.m4a)")
         self.st_music = f or None
 
+    def closeEvent(self, ev):
+        """Đóng an toàn: hủy việc đang dựng, chờ luồng nền dừng (tối đa 10 s)."""
+        if self.worker and self.worker.isRunning():
+            if QMessageBox.question(self, APP_NAME, "Đang dựng video. Hủy và thoát?") != QMessageBox.Yes:
+                ev.ignore()
+                return
+            self.worker.cancel()
+            self.worker.wait(10000)
+        self.db.close()
+        ev.accept()
+
     def _produce(self):
         lines = [l.strip() for l in self.st_lines.toPlainText().splitlines() if l.strip()]
         if not lines:
             QMessageBox.warning(self, APP_NAME, "Anh nhập ít nhất một dòng kịch bản.")
             return
-        ids = [import_asset(self.db, self.home, p)[0] for p in self.st_imgs]
+        try:
+            ids = [import_asset(self.db, self.home, p)[0] for p in self.st_imgs]
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"Không nhập được tệp: {e}")
+            return
         scenes = []
         for i, line in enumerate(lines):
             s = {"id": f"s{i + 1}", "duration_ms": self.st_sec.value() * 1000, "caption": line,
@@ -190,7 +213,9 @@ class Main(QMainWindow):
             if ids:
                 s["visual_asset_id"] = ids[i % len(ids)]
             scenes.append(s)
-        m = {"schema": 1, "project_id": "p-" + os.urandom(4).hex(), "title": self.st_title.text(),
+        slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", self.st_title.text().replace("đ", "d").replace("Đ", "D"))
+                      .encode("ascii", "ignore").decode().lower()).strip("-")[:40] or "video"
+        m = {"schema": 1, "project_id": slug, "title": self.st_title.text(),
              "format": {"aspect": self.st_aspect.currentText(), "fps": 30}, "scenes": scenes, "budget_vnd": 0,
              "hashtags": [t.strip() for t in self.st_tags.text().split(",") if t.strip()]}
         if self.st_music:
@@ -219,7 +244,8 @@ class Main(QMainWindow):
         self.go.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         rep = json.loads((Path(out) / "qa_report.json").read_text(encoding="utf-8"))
-        self.msg.setText(f"{rep['verdict']}. Thư mục: {out}")
+        fails = [c["name"] for c in rep["checks"] if c["status"] != "PASS"]
+        self.msg.setText(f"{rep['verdict']}{(' (' + ', '.join(fails) + ')') if fails else ''}. Thư mục: {out}")
         if os.name == "nt":
             os.startfile(out)
 
@@ -243,7 +269,10 @@ class Main(QMainWindow):
     def _import(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Nhập tệp")
         for p in files:
-            import_asset(self.db, self.home, p)
+            try:
+                import_asset(self.db, self.home, p)
+            except Exception as e:
+                QMessageBox.warning(self, APP_NAME, f"{Path(p).name}: {e}")
         self._refresh_assets()
 
     def _refresh_assets(self):
@@ -286,8 +315,14 @@ class Main(QMainWindow):
         if r < 0:
             return
         jid = int(self.qt.item(r, 0).text())
+        name, ok = QInputDialog.getText(self, "Duyệt nội bộ", f"Duyệt kỹ thuật video job {jid}.\nNhập tên người duyệt:")
+        if not ok or not name.strip():
+            return
+        if QMessageBox.question(self, APP_NAME, f"Xác nhận {name} duyệt kỹ thuật job {jid}?\n"
+                                "Duyệt thương mại (đăng/bán) làm riêng sau khi đủ quyền sử dụng.") != QMessageBox.Yes:
+            return
         try:
-            jobs.approve(self.db, jid)
+            jobs.approve(self.db, jid, name, "technical", confirm=True)
         except Exception as e:
             QMessageBox.warning(self, APP_NAME, str(e))
         self._refresh_queue()

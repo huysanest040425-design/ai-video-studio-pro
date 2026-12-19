@@ -5,7 +5,7 @@ import time
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-PySide6 = pytest.importorskip("PySide6")
+import PySide6  # noqa: F401  (không được skip: thiếu PySide6 là lỗi)
 
 
 def test_ui_demo_end_to_end(env):

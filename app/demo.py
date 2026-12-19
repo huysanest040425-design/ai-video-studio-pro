@@ -32,8 +32,8 @@ def make_demo_assets(db, home):
     palette = [((122, 14, 24), (232, 186, 96)), ((20, 40, 90), (120, 200, 230)), ((30, 70, 40), (230, 220, 150))]
     for i, (c1, c2) in enumerate(palette, 1):
         p = demo_image(src / f"demo_nen_{i}.png", 1600, 1600, f"DEMO {i}", c1, c2)
-        ids[f"img{i}"], _ = import_asset(db, home, p, tags="demo", rights_status="owned", holder="Tự tạo")
-    ids["music"], _ = import_asset(db, home, tone_wav(src / "demo_nhac.wav"), tags="demo", rights_status="owned", holder="Tự tạo")
+        ids[f"img{i}"], _ = import_asset(db, home, p, tags="demo", rights_status="owned", holder="Tự tạo bởi phần mềm", evidence="generated:demo")
+    ids["music"], _ = import_asset(db, home, tone_wav(src / "demo_nhac.wav"), tags="demo", rights_status="owned", holder="Tự tạo bởi phần mềm", evidence="generated:demo")
     return ids
 
 
