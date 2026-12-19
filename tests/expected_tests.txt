@@ -64,6 +64,10 @@ tests/test_core.py::test_P1_file_evidence_hash_checked
 tests/test_core.py::test_P1_heartbeat_extends_lease_during_long_step
 tests/test_core.py::test_P1_lease_expired_before_cancel_keeps_state
 tests/test_core.py::test_P1_lease_expired_before_error_handler_keeps_state
+tests/test_core.py::test_P1_legacy_empty_reference_fails_closed[generated: ]
+tests/test_core.py::test_P1_legacy_empty_reference_fails_closed[generated:]
+tests/test_core.py::test_P1_legacy_empty_reference_fails_closed[ref:   ]
+tests/test_core.py::test_P1_legacy_empty_reference_fails_closed[ref:]
 tests/test_core.py::test_P1_legacy_unclassified_evidence_fails_closed
 tests/test_core.py::test_P1_long_caption_shrinks_or_refuses_never_truncates
 tests/test_core.py::test_P1_lost_lease_stops_old_worker

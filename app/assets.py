@@ -226,6 +226,8 @@ def commercial_rights_issue(rec, home=None) -> str:
     ev = rec.get("evidence_path").strip()
     if not (ev.startswith(EVIDENCE_FILE) or ev.startswith(REF_PREFIXES)):
         return "chứng từ dạng cũ chưa phân loại (không phải tệp đã lưu, cũng không phải 'ref:'); nhập lại chứng từ"
+    if ev.startswith(REF_PREFIXES) and not ev.split(":", 1)[1].strip():
+        return "mã tham chiếu chứng từ đang trống; nhập lại chứng từ"
     if home is None:
         from .paths import data_home
         home = data_home()

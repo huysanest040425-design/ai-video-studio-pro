@@ -1,7 +1,7 @@
-# TEST_REPORT · bản 0.1.7
+# TEST_REPORT · bản 0.1.8
 
 Nhật ký thô của lần chạy từ đúng tệp ZIP phát hành nằm cùng thư mục kết quả trên AI-HUB (TEST_RUN_LINUX.txt, TEST_REPORT_LINUX.json, DOCTOR_LINUX.json, kèm hash ZIP).
-Danh sách 113 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
+Danh sách 117 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
 
 **Windows 10/11: CHƯA CHẠY** (chưa có máy Windows kết nối; KIEM_TRA_MAY.ps1 chưa được chạy ở đâu).
 
@@ -35,3 +35,6 @@ Nhóm bài mới ở 0.1.6 (7 bài, cả 7 báo lỗi khi chạy trên mã 0.1.5
 Nhóm bài mới ở 0.1.7 (5 bài, cả 5 báo lỗi khi chạy trên mã 0.1.6):
 - P0-01 liên kết cứng: studio.sqlite3 hoặc -wal là hard link tới CSDL ngoài vùng dữ liệu → từ chối mở, tệp ngoài không đổi byte/mtime, không có bảng nào được tạo; tệp nhật ký là hard link → từ chối ghi; tệp đích trong kho tài sản là hard link tới tệp ngoài → không chmod, không ghi, tệp ngoài giữ nguyên quyền và nội dung (áp dụng cả kho chứng từ). Báo cáo doctor --out và selftest ghi bằng tệp tạm + os.replace.
 - P1-02 chứng từ dạng cũ: dòng quyền từ CSDL cũ có chứng từ không phải 'file:' đã lưu cũng không phải 'ref:'/'generated:' (vd. đường dẫn PDF tuyệt đối thiếu tệp) → bản duyệt cũ hết hiệu lực, duyệt thương mại bị từ chối với lời nhắc nhập lại chứng từ, dữ liệu không bị tự đổi thành mã tham chiếu; nhập lại 'ref:' rồi duyệt lại thì hợp lệ.
+
+Nhóm bài mới ở 0.1.8 (4 bài, cả 4 báo lỗi khi chạy trên mã 0.1.7):
+- P1-02: dòng quyền trong CSDL cũ có chứng từ chỉ là 'ref:' hoặc 'generated:' (rỗng hoặc toàn khoảng trắng sau dấu hai chấm) → bản duyệt thương mại hết hiệu lực, duyệt lại bị từ chối với lời nhắc nhập lại chứng từ.

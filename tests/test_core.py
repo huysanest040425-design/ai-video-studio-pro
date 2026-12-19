@@ -1125,3 +1125,15 @@ def test_P0_store_refuses_hard_linked_destination(env, tmp_path):
     with pytest.raises(AssetError, match="liên kết cứng"):
         import_asset(db, home, src)
     assert bait.read_bytes() == b"giu nguyen" and bait.stat().st_mode == mode0
+
+
+# ---------------- Bản 0.1.8: điểm chặn trong phản biện V8 ----------------
+
+@pytest.mark.parametrize("legacy", ["ref:", "generated:", "ref:   ", "generated: "])
+def test_P1_legacy_empty_reference_fails_closed(env, tmp_path, legacy):
+    db, home = env
+    jid, aid, _ = _approved_job(db, home, tmp_path)
+    db.x("UPDATE rights SET evidence_path=? WHERE id=(SELECT rights_id FROM assets WHERE id=?)", (legacy, aid))
+    assert not jobs.verify_approval(db, jid, "commercial")
+    with pytest.raises(ValueError, match="trống"):
+        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
