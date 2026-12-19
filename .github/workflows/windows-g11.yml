@@ -44,7 +44,7 @@ jobs:
           $base = Join-Path $env:RUNNER_TEMP "Thư mục thử O'Brien có dấu"
           New-Item -ItemType Directory -Force -Path $base | Out-Null
           $zip = Join-Path $env:RUNNER_TEMP "goi.zip"
-          git archive --format=zip --prefix="AI_VIDEO_STUDIO_PRO_v$env:VER/" -o $zip $env:REF
+          git -c core.autocrlf=false -c core.eol=lf archive --format=zip --prefix="AI_VIDEO_STUDIO_PRO_v$env:VER/" -o $zip $env:REF
           Expand-Archive -LiteralPath $zip -DestinationPath $base -Force
           $app = Join-Path $base "AI_VIDEO_STUDIO_PRO_v$env:VER"
           "APP_DIR=$app" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
