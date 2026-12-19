@@ -85,3 +85,23 @@ def check_file_inside(base, path) -> Path:
     if is_link(f) or not os.path.lexists(f) or not stat.S_ISREG(os.lstat(f).st_mode):
         raise UnsafePath(f"Tệp bị thay bằng liên kết hoặc không còn: {f}")
     return f
+
+
+def open_append(path):
+    """Mở tệp nhật ký để ghi nối mà KHÔNG đi theo liên kết: từ chối nếu tệp là symlink/junction/reparse point
+    hoặc không phải tệp thường; trên POSIX dùng thêm O_NOFOLLOW để chặn cả lúc mở."""
+    p = Path(path)
+    if is_link(p):
+        raise UnsafePath(f"Tệp nhật ký là liên kết: {p}")
+    if is_link(p.parent):
+        raise UnsafePath(f"Thư mục nhật ký là liên kết: {p.parent}")
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(p, flags, 0o644)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or is_link(p):
+            raise UnsafePath(f"Tệp nhật ký không phải tệp thường: {p}")
+    except Exception:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "a", encoding="utf-8", errors="replace")

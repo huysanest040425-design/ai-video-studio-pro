@@ -26,8 +26,8 @@ def tone_wav(path, seconds=15.0, sr=48000):
 
 
 def make_demo_assets(db, home):
-    src = Path(home) / "cache" / "demo_src"
-    src.mkdir(parents=True, exist_ok=True)
+    from .safepath import base_of, safe_dir
+    src = safe_dir(base_of(home), "cache", "demo_src")
     ids = {}
     palette = [((122, 14, 24), (232, 186, 96)), ((20, 40, 90), (120, 200, 230)), ((30, 70, 40), (230, 220, 150))]
     for i, (c1, c2) in enumerate(palette, 1):

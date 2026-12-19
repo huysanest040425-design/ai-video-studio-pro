@@ -3,9 +3,12 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
+
+from .safepath import is_link, open_append, UnsafePath
 
 
 class FFmpegMissing(RuntimeError):
@@ -50,12 +53,17 @@ _NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}  # không bậ
 def run(args, log_path=None, timeout=600, should_cancel=lambda: False, heartbeat=lambda: None, cwd=None):
     """Chạy ffmpeg; kiểm tra hủy mỗi 0,25 s, gọi heartbeat mỗi 10 s, dừng tiến trình khi hủy/timeout."""
     cmd = [ffmpeg_bin(), "-hide_banner", "-nostdin", "-y", *map(str, args)]
-    errf = open(os.devnull, "w") if not log_path else None
     log = Path(log_path) if log_path else None
-    if log:
-        log.parent.mkdir(parents=True, exist_ok=True)
-    tmp_err = (log.with_suffix(".stderr.tmp") if log else None)
-    with open(tmp_err, "w", encoding="utf-8", errors="replace") if tmp_err else errf as ef:
+    if log:  # thư mục nhật ký do nơi gọi tạo và kiểm; tệp tạm tên độc quyền, không đi theo liên kết
+        if is_link(log.parent) or not log.parent.is_dir():
+            raise UnsafePath(f"Thư mục nhật ký không hợp lệ: {log.parent}")
+        fd, tmp_name = tempfile.mkstemp(prefix=log.stem + "-", suffix=".stderr.tmp", dir=log.parent)
+        tmp_err = Path(tmp_name)
+        ef_ctx = os.fdopen(fd, "w", encoding="utf-8", errors="replace")
+    else:
+        tmp_err = None
+        ef_ctx = open(os.devnull, "w")
+    with ef_ctx as ef:
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=ef, stdin=subprocess.DEVNULL, cwd=cwd, **_NOWIN)
         t0 = last_hb = time.monotonic()
         reason = None
@@ -78,9 +86,9 @@ def run(args, log_path=None, timeout=600, should_cancel=lambda: False, heartbeat
                 p.wait(10)
     err = tmp_err.read_text(encoding="utf-8", errors="replace") if tmp_err else ""
     if log:
-        with open(log, "a", encoding="utf-8") as f:
-            f.write("$ " + " ".join(cmd) + "\n" + err[-8000:] + f"\n[exit {p.returncode}]\n")
         tmp_err.unlink(missing_ok=True)
+        with open_append(log) as f:
+            f.write("$ " + " ".join(cmd) + "\n" + err[-8000:] + f"\n[exit {p.returncode}]\n")
     if reason == "cancel":
         raise FFmpegCancelled("Đã hủy")
     if reason == "timeout":

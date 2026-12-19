@@ -151,6 +151,7 @@ def import_asset(db, home, src, tags="", rights_status="unknown", holder=None, e
     if row:
         db.x("UPDATE assets SET stored_path=? WHERE id=?", (str(dest), row["id"]))
         return row["id"], False
+    evidence = store_evidence(home, evidence)
     rid = db.x("INSERT INTO rights(holder, category, status, evidence_path) VALUES(?,?,?,?)",
                (holder, rights_status, rights_status, evidence))
     aid = db.x("INSERT INTO assets(sha256, stored_path, original_name, mime, kind, width, height, duration_ms, tags, rights_id, created_at)"
@@ -164,6 +165,8 @@ def set_rights(db, asset_id, status, holder=None, evidence=None):
         raise AssetError(f"Trạng thái quyền không hợp lệ: {status}")
     if status in OK_COMMERCIAL and not (holder and evidence):
         raise AssetError("Quyền thương mại cần ghi chủ sở hữu và chứng từ")
+    from .paths import data_home
+    evidence = store_evidence(data_home(), evidence)
     rid = db.one("SELECT rights_id FROM assets WHERE id=?", (asset_id,))["rights_id"]
     db.x("UPDATE rights SET status=?, category=?, holder=?, evidence_path=? WHERE id=?", (status, status, holder, evidence, rid))
 
@@ -209,12 +212,88 @@ def rights_record(db, asset_id) -> dict:
     return {k: row[k] for k in ("status", "category", "holder", "evidence_path", "license_url")}
 
 
-def commercial_rights_issue(rec) -> str:
-    """Rỗng nếu đủ điều kiện thương mại; ngược lại là lý do."""
+def commercial_rights_issue(rec, home=None) -> str:
+    """Rỗng nếu đủ điều kiện thương mại; ngược lại là lý do. Chứng từ dạng tệp phải còn nguyên trong kho."""
     if rec.get("status") not in OK_COMMERCIAL:
         return f"quyền '{rec.get('status') or 'unknown'}'"
     if not (rec.get("holder") or "").strip():
         return "thiếu chủ sở hữu"
     if not (rec.get("evidence_path") or "").strip():
         return "thiếu chứng từ quyền sử dụng"
+    if home is None:
+        from .paths import data_home
+        home = data_home()
+    return evidence_issue(home, rec.get("evidence_path"))
+
+
+EVIDENCE_FILE = "file:"
+
+
+def store_evidence(home, evidence):
+    """Chứng từ là đường dẫn TUYỆT ĐỐI tới tệp có thật -> sao vào kho chứng từ (chỉ đọc), trả 'file:<sha256><đuôi>'
+    để kiểm tồn tại + hash về sau. Chuỗi khác là mã tham chiếu (vd. số hợp đồng): chỉ lưu như ghi chú."""
+    if not isinstance(evidence, str) or not evidence.strip():
+        return evidence
+    if evidence.startswith(EVIDENCE_FILE):
+        raise AssetError("Không nhập trực tiếp mã 'file:'; hãy chọn tệp chứng từ")
+    src = Path(evidence)
+    if not (src.is_absolute() and src.is_file()):
+        return evidence.strip()
+    if src.stat().st_size == 0 or src.stat().st_size > 200 * 1024**2:
+        raise AssetError("Tệp chứng từ rỗng hoặc quá 200 MB")
+    digest = sha256_file(src)
+    ext = "".join(ch for ch in src.suffix.lower() if ch.isalnum() or ch == ".")[:10]
+    try:
+        base = base_of(home)
+        folder = safe_dir(base, "evidence", digest[:2])
+    except UnsafePath as e:
+        raise AssetError(str(e))
+    dest = folder / (digest + ext)
+    try:
+        if os.path.lexists(dest):
+            if sha256_file(check_file_inside(base, dest)) == digest:
+                return EVIDENCE_FILE + digest + ext
+            os.chmod(dest, stat.S_IWRITE | stat.S_IREAD)
+        fd, tmp_name = tempfile.mkstemp(prefix=digest[:16] + "-", suffix=".tmp", dir=folder)
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+                shutil.copyfileobj(inp, out, 1 << 20)
+            if sha256_file(tmp) != digest:
+                raise IOError("Sao chép chứng từ lỗi")
+            safe_dir(base, "evidence", digest[:2], create=False)
+            if is_link(dest):
+                raise AssetError("Kho chứng từ có liên kết lạ; không ghi")
+            os.replace(tmp, dest)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+        check_file_inside(base, dest)
+        os.chmod(dest, stat.S_IREAD)
+    except UnsafePath as e:
+        raise AssetError(str(e))
+    return EVIDENCE_FILE + digest + ext
+
+
+def evidence_issue(home, evidence) -> str:
+    """Rỗng nếu chứng từ dạng tệp còn nguyên (đúng hash) hoặc là mã tham chiếu; ngược lại là lý do."""
+    if not isinstance(evidence, str) or not evidence.startswith(EVIDENCE_FILE):
+        return ""
+    name = evidence[len(EVIDENCE_FILE):]
+    digest = name[:64]
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return "mã chứng từ tệp không hợp lệ"
+    try:
+        base = base_of(home)
+        f = check_file_inside(base, base / "evidence" / digest[:2] / name)
+        if sha256_file(f) != digest:
+            return "tệp chứng từ bị sửa"
+    except (UnsafePath, OSError):
+        return "tệp chứng từ bị mất hoặc nằm sau liên kết"
     return ""
+
+
+def evidence_kind(evidence) -> str:
+    if isinstance(evidence, str) and evidence.startswith(EVIDENCE_FILE):
+        return "tệp chứng từ trong kho, đã kiểm hash"
+    return "mã tham chiếu: phần mềm chỉ kiểm có ghi, người duyệt tự kiểm chứng từ thật"

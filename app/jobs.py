@@ -13,8 +13,8 @@ from pathlib import Path
 
 from . import render, qa, __version__
 from . import ffmpeg as ff
-from .assets import sha256_file, asset_sha, verify_asset, AssetError, rights_record, commercial_rights_issue
-from .safepath import base_of, safe_dir, is_link, UnsafePath
+from .assets import sha256_file, asset_sha, verify_asset, AssetError, rights_record, commercial_rights_issue, evidence_kind
+from .safepath import base_of, safe_dir, is_link, open_append, UnsafePath
 from .manifest import validate, resolve_format, ManifestError, content_hash, total_ms
 from .storage import now, DB
 from .textimg import CaptionTooLong
@@ -198,7 +198,7 @@ def run_job(db, home, jid, progress=lambda p, msg: None, should_cancel=lambda: F
     hb = _Heartbeat(db.path, jid, token)
     hb.start()
     cancel = lambda: should_cancel() or hb.lost.is_set()
-    log = Path(home) / "logs" / f"job{jid:05d}.log"  # đổi sang log riêng của lần chạy khi đã có token
+    log = None  # chỉ có đường dẫn nhật ký sau khi thư mục logs đã được kiểm; trước đó không ghi gì
     try:
         job = db.one("SELECT * FROM jobs WHERE id=?", (jid,))
         if not job["manifest_json"]:
@@ -304,7 +304,7 @@ def run_job(db, home, jid, progress=lambda p, msg: None, should_cancel=lambda: F
             if not is_link(final):
                 shutil.rmtree(final, ignore_errors=True)  # không công bố được: bỏ thư mục của lần chạy này
             raise
-        if rep["technical_pass"]:
+        if rep["technical_pass"] and not is_link(work):
             shutil.rmtree(work, ignore_errors=True)  # chỉ dọn thư mục của chính lần chạy này
         return str(final)
     except LostLease:
@@ -318,11 +318,12 @@ def run_job(db, home, jid, progress=lambda p, msg: None, should_cancel=lambda: F
         transient = isinstance(e, TRANSIENT) and not isinstance(e, PERMANENT)
         row = db.one("SELECT attempt FROM jobs WHERE id=?", (jid,))
         retry = transient and row["attempt"] < MAX_ATTEMPTS
-        try:
-            with open(log, "a", encoding="utf-8") as f:
-                f.write(traceback.format_exc())
-        except OSError:
-            pass
+        if log is not None:
+            try:
+                with open_append(log) as f:
+                    f.write(traceback.format_exc())
+            except (OSError, UnsafePath):
+                pass  # không ghi nhật ký qua liên kết; lỗi vẫn được lưu trong CSDL
         try:
             _cas(db, jid, token, "status=?, error=?, lease_until=NULL, worker_id=NULL, next_try_at=?, updated_at=?",
                  ("pending" if retry else "failed", f"{type(e).__name__}: {e}"[:2000],
@@ -386,7 +387,7 @@ def _commercial_state(db, home, manifest, out, claims_raw, approved):
             verify_asset(db, i)
         except (AssetError, KeyError) as e:
             issues.append(str(e))
-        why = commercial_rights_issue(rights_record(db, i))
+        why = commercial_rights_issue(rights_record(db, i), home)
         if why:
             issues.append(f"tài sản {i}: {why}")
     hits = qa.scan_claims(qa.content_texts(manifest, Path(out) / "caption.txt"), approved)
@@ -432,6 +433,7 @@ def approve(db, jid, reviewer, kind="technical", confirm=False, home=None, human
         rec = {"kind": kind, "reviewer": reviewer.strip(), "package_sha256": cur, "rules_hash": rh,
                "asset_sha256": {str(i): asset_sha(db, i) for i in asset_ids(manifest)},
                "rights": {str(i): rights_record(db, i) for i in asset_ids(manifest)},
+               "evidence_check": {str(i): evidence_kind(rights_record(db, i).get("evidence_path")) for i in asset_ids(manifest)},
                "human_checks": hc, "approved_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         apps = json.loads(job["approvals_json"] or "[]") + [rec]
         c.execute("UPDATE jobs SET approvals_json=?, status='succeeded', updated_at=? WHERE id=?",
@@ -441,33 +443,39 @@ def approve(db, jid, reviewer, kind="technical", confirm=False, home=None, human
 
 
 def verify_approval(db, jid, kind="commercial", home=None):
-    """Kiểm theo kiểu đóng khi nghi ngờ: gói, tài sản nguồn, bản chụp quyền + chứng từ, tệp câu duyệt và (thương mại)
-    4 mục tự kiểm + cụm từ phải còn nguyên như lúc duyệt. Bất kỳ lỗi đọc dữ liệu nào -> False."""
+    """Kiểm theo kiểu đóng khi nghi ngờ, trong MỘT giao dịch ghi độc quyền (quyền/CSDL không thể đổi giữa các lần đọc):
+    gói, tài sản nguồn, bản chụp quyền + chứng từ (tệp chứng từ còn đúng hash), tệp câu duyệt và (thương mại) 4 mục tự kiểm
+    + cụm từ phải còn nguyên như lúc duyệt; rules_hash của chính lần kiểm thương mại phải trùng bản duyệt.
+    Bất kỳ lỗi đọc dữ liệu nào -> False."""
     try:
         from .paths import data_home
         home = home or data_home()
-        job = db.one("SELECT * FROM jobs WHERE id=?", (jid,))
-        if not job or job["status"] != "succeeded":
-            return False
-        out, cur = _check_package(db, job)
-        manifest = json.loads(job["manifest_json"])
-        for i in asset_ids(manifest):
-            verify_asset(db, i)
-        claims_raw, approved = qa.claims_snapshot(home)
-        rh = rules_hash(db, home, manifest, claims_raw)
-        shas = {str(i): asset_sha(db, i) for i in asset_ids(manifest)}
-        rights = {str(i): rights_record(db, i) for i in asset_ids(manifest)}
-        apps = [a for a in json.loads(job["approvals_json"] or "[]")
-                if isinstance(a, dict) and a.get("kind") == kind and a.get("package_sha256") == cur
-                and a.get("rules_hash") == rh and a.get("asset_sha256") == shas and a.get("rights") == rights]
-        if not apps:
-            return False
-        if kind == "commercial":
-            if not any(all(a.get("human_checks", {}).get(k) is True for k in HUMAN_CHECKS) for a in apps):
+        with db.tx() as c:
+            job = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not job or job["status"] != "succeeded":
                 return False
-            issues, _ = _commercial_state(db, home, manifest, out, claims_raw, approved)
-            if issues:
+            out, cur = _check_package(db, job)
+            manifest = json.loads(job["manifest_json"])
+            for i in asset_ids(manifest):
+                verify_asset(db, i)
+            claims_raw, approved = qa.claims_snapshot(home)
+            rh = rules_hash(db, home, manifest, claims_raw)
+            shas = {str(i): asset_sha(db, i) for i in asset_ids(manifest)}
+            rights = {str(i): rights_record(db, i) for i in asset_ids(manifest)}
+            apps = [a for a in json.loads(job["approvals_json"] or "[]")
+                    if isinstance(a, dict) and a.get("kind") == kind and a.get("package_sha256") == cur
+                    and a.get("rules_hash") == rh and a.get("asset_sha256") == shas and a.get("rights") == rights]
+            if not apps:
                 return False
-        return True
+            if kind == "commercial":
+                apps = [a for a in apps if all(a.get("human_checks", {}).get(k) is True for k in HUMAN_CHECKS)]
+                if not apps:
+                    return False
+                issues, rh2 = _commercial_state(db, home, manifest, out, claims_raw, approved)
+                if issues or rh2 != rh or not any(a["rules_hash"] == rh2 for a in apps):
+                    return False
+            if package_hash(out) != cur:  # so lại ngay trước khi kết luận
+                return False
+            return True
     except Exception:
         return False

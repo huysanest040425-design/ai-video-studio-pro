@@ -1,7 +1,7 @@
-# TEST_REPORT · bản 0.1.4
+# TEST_REPORT · bản 0.1.5
 
 Nhật ký thô của lần chạy từ đúng tệp ZIP phát hành nằm cùng thư mục kết quả trên AI-HUB (TEST_RUN_LINUX.txt, TEST_REPORT_LINUX.json, DOCTOR_LINUX.json, kèm hash ZIP).
-Danh sách 94 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
+Danh sách 101 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
 
 **Windows 10/11: CHƯA CHẠY** (chưa có máy Windows kết nối; KIEM_TRA_MAY.ps1 chưa được chạy ở đâu).
 
@@ -23,3 +23,7 @@ Nhóm bài mới ở 0.1.4 (16 bài trong số này báo lỗi khi chạy trên 
 - P1-01: lease hết ngay trước nhánh xử lý lỗi hoặc nhánh hủy → worker cũ ném LostLease, không đổi trạng thái job; recover_stale nhận lại được. A dừng đúng lúc chuẩn âm thanh (finalize) hoặc lúc QA, B nhận lại và công bố, A chạy tiếp → bị chặn, CSDL và gói của B không đổi. Mọi ghi của worker (tiến độ, hủy, lỗi, bước) đi qua cùng một điều kiện token + trạng thái + lease.
 - P1-02: đổi chủ sở hữu hoặc chứng từ khi trạng thái quyền giữ nguyên → bản duyệt thương mại và kỹ thuật mất hiệu lực; xóa chứng từ trong CSDL → mất hiệu lực và không duyệt lại được; tệp câu duyệt hỏng → verify trả False, approve từ chối; bản duyệt lưu đủ bản chụp quyền + 4 mục tự kiểm. Kiểm tra và ghi bản duyệt nằm trong cùng một giao dịch ghi độc quyền; tệp câu duyệt chỉ đọc một lần cho cả hash và lần quét.
 - P1-03: từ/hashtag viết liền không dấu, không phân biệt hoa thường (tangdekhang, TANGDEKHANG, giamgia50, boibo, camket100, 50k, sale50) bị bắt, cả trong caption.txt cuối; từ trung tính (depdang, quatet, salerno, wholesale…) không bị bắt nhầm.
+
+Nhóm bài mới ở 0.1.5 (7 bài, cả 7 báo lỗi khi chạy trên mã 0.1.4):
+- P0-01: thư mục logs là liên kết → job dừng có kiểm soát, không tạo tệp nào ngoài gốc dữ liệu; exports/.staging là liên kết và tệp nhật ký mặc định là liên kết tới tệp mồi → tệp mồi không đổi nội dung lẫn thời điểm sửa; data_home() từ chối khi assets là liên kết, không tạo original/derived bên ngoài; open_append từ chối ghi qua liên kết (O_NOFOLLOW trên POSIX, kiểm thuộc tính reparse trên Windows). Nhật ký chỉ được ghi sau khi thư mục logs đã được kiểm; tệp stderr tạm của FFmpeg tạo bằng tên độc quyền.
+- P1-02: verify_approval chạy trong một giao dịch ghi độc quyền; đúng lúc đang quét cụm từ, kết nối khác đổi chủ sở hữu bị chặn tới khi verify xong, ngay sau đó verify trả False; rules_hash của lần kiểm thương mại phải trùng bản duyệt. Chứng từ là đường dẫn tuyệt đối tới tệp → sao vào kho chứng từ chỉ đọc và kiểm hash; sửa hoặc xóa bản trong kho → mất hiệu lực. Chứng từ là mã tham chiếu → bản duyệt ghi rõ "chỉ kiểm có ghi, người duyệt tự kiểm chứng từ thật".

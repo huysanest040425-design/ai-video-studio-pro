@@ -872,3 +872,127 @@ def test_compact_words_and_tags_scanned(tmp_path):
     cap.write_text("Quà Tết đoàn viên\n#quatet #tangdekhang", encoding="utf-8")
     m = {"scenes": [{"caption": "Chúc mừng năm mới"}], "title": "Quà Tết"}
     assert qa.scan_claims(qa.content_texts(m, cap))
+
+
+# ---------------- Bản 0.1.5: các điểm chặn trong phản biện V5 ----------------
+
+def test_P0_logs_link_nothing_written_outside(env, tmp_path):
+    import shutil as sh
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="log-lienket", n=1))
+    outside = tmp_path / "ngoai_log"
+    outside.mkdir()
+    sh.rmtree(home / "logs")
+    (home / "logs").symlink_to(outside, target_is_directory=True)
+    from app.safepath import UnsafePath
+    with pytest.raises(UnsafePath):
+        jobs.run_job(db, home, jid)
+    assert list(outside.iterdir()) == []
+    assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "failed"
+
+
+def test_P0_staging_link_with_log_bait_untouched(env, tmp_path):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="moi-log", n=1))
+    outside = tmp_path / "ngoai_xuat2"
+    outside.mkdir()
+    bait = tmp_path / "moi.txt"
+    bait.write_bytes(b"nguyen ven")
+    st0 = bait.stat()
+    (home / "exports" / ".staging").symlink_to(outside, target_is_directory=True)
+    for name in (f"job{jid:05d}.log",):
+        (home / "logs" / name).symlink_to(bait)
+    from app.safepath import UnsafePath
+    with pytest.raises(UnsafePath):
+        jobs.run_job(db, home, jid)
+    assert bait.read_bytes() == b"nguyen ven" and bait.stat().st_mtime_ns == st0.st_mtime_ns
+    assert list(outside.iterdir()) == []
+
+
+def test_P0_data_home_refuses_linked_subdir(tmp_path, monkeypatch):
+    home = tmp_path / "goc moi"
+    home.mkdir()
+    outside = tmp_path / "ngoai_assets"
+    outside.mkdir()
+    (home / "assets").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setenv("AIVSP_HOME", str(home))
+    from app.paths import data_home
+    from app.safepath import UnsafePath
+    with pytest.raises(UnsafePath):
+        data_home()
+    assert list(outside.iterdir()) == []
+
+
+def test_P0_log_append_refuses_link(tmp_path):
+    from app.safepath import open_append, UnsafePath
+    bait = tmp_path / "moi.log"
+    bait.write_bytes(b"x")
+    link = tmp_path / "job.log"
+    link.symlink_to(bait)
+    with pytest.raises((UnsafePath, OSError)):
+        open_append(link)
+    assert bait.read_bytes() == b"x"
+    with open_append(tmp_path / "that.log") as f:
+        f.write("ổn")
+    assert (tmp_path / "that.log").read_text(encoding="utf-8") == "ổn"
+
+
+def test_P1_verify_is_atomic_against_concurrent_rights_change(env, tmp_path, monkeypatch):
+    """Đúng lúc verify đang quét cụm từ, kết nối khác cố đổi chủ sở hữu: lệnh ghi bị chặn cho tới khi verify xong,
+    nên verify không thể kết luận trên dữ liệu lệch; ngay sau khi đổi thì verify trả False."""
+    import sqlite3
+    db, home = env
+    jid, aid, _ = _approved_job(db, home, tmp_path)
+    real = qa.scan_claims
+    seen = {}
+
+    def hook(*a, **k):
+        if "blocked" not in seen:
+            other = sqlite3.connect(db.path, timeout=0.3, isolation_level=None)
+            try:
+                other.execute("UPDATE rights SET holder='Người khác' WHERE id=(SELECT rights_id FROM assets WHERE id=?)", (aid,))
+                seen["blocked"] = False
+            except sqlite3.OperationalError:
+                seen["blocked"] = True
+            finally:
+                other.close()
+        return real(*a, **k)
+    monkeypatch.setattr(qa, "scan_claims", hook)
+    assert jobs.verify_approval(db, jid, "commercial")
+    assert seen["blocked"] is True
+    monkeypatch.setattr(qa, "scan_claims", real)
+    set_rights(db, aid, "owned", holder="Người khác", evidence="hop-dong.pdf")
+    assert not jobs.verify_approval(db, jid, "commercial")
+
+
+def test_P1_file_evidence_hash_checked(env, tmp_path):
+    db, home = env
+    ev = tmp_path / "Hợp đồng ảnh.pdf"
+    ev.write_bytes(b"%PDF-1.4 hop dong gia lap")
+    src = demo_image(tmp_path / "sp2.png", 300, 300, "SP")
+    aid, _ = import_asset(db, home, src, rights_status="licensed", holder="Sanest", evidence=str(ev))
+    rec = db.one("SELECT r.evidence_path FROM assets a JOIN rights r ON r.id=a.rights_id WHERE a.id=?", (aid,))["evidence_path"]
+    assert rec.startswith("file:")
+    ev.unlink()  # tệp gốc của anh có thể bị dời; bản lưu trong kho vẫn giữ
+    m = {"schema": 1, "project_id": "chungtu", "title": "Quà Tết", "format": {"aspect": "1:1"}, "budget_vnd": 0,
+         "scenes": [{"id": "s1", "duration_ms": 800, "visual_asset_id": aid, "caption": "Quà Tết đoàn viên"}]}
+    jid, _ = jobs.enqueue(db, home, m)
+    jobs.run_job(db, home, jid)
+    r = jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
+    assert "hash" in r["evidence_check"][str(aid)]
+    assert jobs.verify_approval(db, jid, "commercial")
+    stored = home / "evidence" / rec[5:7] / rec[5:]
+    stored.chmod(0o644)
+    stored.write_bytes(b"bi sua")
+    assert not jobs.verify_approval(db, jid, "commercial")
+    stored.unlink()
+    assert not jobs.verify_approval(db, jid, "commercial")
+
+
+def test_P1_reference_evidence_marked_metadata_only(env, tmp_path):
+    db, home = env
+    jid, aid, _ = _approved_job(db, home, tmp_path)
+    rec = json.loads(db.one("SELECT approvals_json FROM jobs WHERE id=?", (jid,))["approvals_json"])[-1]
+    assert "mã tham chiếu" in rec["evidence_check"][str(aid)]
