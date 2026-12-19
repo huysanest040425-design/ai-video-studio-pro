@@ -44,7 +44,8 @@ jobs:
           # đối chiếu từng tệp với danh sách hash của bản phát hành
           $want = @{}
           Get-Content -LiteralPath "ci\FILES_SHA256_$($env:TAG.TrimStart('v')).txt" | ForEach-Object {
-            $h, $p = $_ -split '\s+', 2; $want[$p.Trim().TrimStart('.','/').Replace('/','\')] = $h }
+            $h, $p = $_ -split '\s+', 2; $p = $p.Trim(); if ($p.StartsWith('./')) { $p = $p.Substring(2) }
+            $want[$p.Replace('/','\')] = $h }
           $bad = 0
           foreach ($k in $want.Keys) {
             $f = Join-Path $app $k
