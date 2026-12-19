@@ -2,6 +2,7 @@
 import hashlib
 import mimetypes
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -95,6 +96,7 @@ def import_asset(db, home, src, tags="", rights_status="unknown", holder=None, e
         raise AssetError(f"Trạng thái quyền không hợp lệ: {rights_status}")
     if rights_status in OK_COMMERCIAL and not (holder and evidence):
         raise AssetError("Quyền thương mại cần ghi chủ sở hữu và chứng từ")
+    evidence = store_evidence(home, evidence)  # kiểm/lưu chứng từ TRƯỚC khi đụng tới kho tài sản
     src = Path(src)
     if not src.is_file():
         raise FileNotFoundError(f"Không thấy file: {src}")
@@ -151,7 +153,6 @@ def import_asset(db, home, src, tags="", rights_status="unknown", holder=None, e
     if row:
         db.x("UPDATE assets SET stored_path=? WHERE id=?", (str(dest), row["id"]))
         return row["id"], False
-    evidence = store_evidence(home, evidence)
     rid = db.x("INSERT INTO rights(holder, category, status, evidence_path) VALUES(?,?,?,?)",
                (holder, rights_status, rights_status, evidence))
     aid = db.x("INSERT INTO assets(sha256, stored_path, original_name, mime, kind, width, height, duration_ms, tags, rights_id, created_at)"
@@ -229,16 +230,30 @@ def commercial_rights_issue(rec, home=None) -> str:
 EVIDENCE_FILE = "file:"
 
 
+REF_PREFIXES = ("ref:", "generated:")
+
+
 def store_evidence(home, evidence):
-    """Chứng từ là đường dẫn TUYỆT ĐỐI tới tệp có thật -> sao vào kho chứng từ (chỉ đọc), trả 'file:<sha256><đuôi>'
-    để kiểm tồn tại + hash về sau. Chuỗi khác là mã tham chiếu (vd. số hợp đồng): chỉ lưu như ghi chú."""
-    if not isinstance(evidence, str) or not evidence.strip():
-        return evidence
-    if evidence.startswith(EVIDENCE_FILE):
+    """Phân loại chứng từ rõ ràng:
+    - 'ref:<mã>' hoặc 'generated:<nguồn>' = mã tham chiếu (phần mềm chỉ kiểm có ghi);
+    - đường dẫn tuyệt đối = tệp chứng từ, PHẢI tồn tại; được sao vào kho chứng từ chỉ đọc, lưu 'file:<sha256><đuôi>'.
+    Mọi dạng khác (tên tệp tương đối, đường dẫn thiếu tệp, chuỗi tự do) bị từ chối để không nhầm tệp thiếu thành mã."""
+    if evidence is None or (isinstance(evidence, str) and not evidence.strip()):
+        return None
+    if not isinstance(evidence, str):
+        raise AssetError("Chứng từ phải là chuỗi")
+    ev = evidence.strip()
+    if ev.startswith(EVIDENCE_FILE):
         raise AssetError("Không nhập trực tiếp mã 'file:'; hãy chọn tệp chứng từ")
-    src = Path(evidence)
-    if not (src.is_absolute() and src.is_file()):
-        return evidence.strip()
+    if ev.startswith(REF_PREFIXES):
+        if len(ev.split(":", 1)[1].strip()) == 0:
+            raise AssetError("Mã tham chiếu chứng từ đang trống")
+        return ev
+    src = Path(ev)
+    if not (src.is_absolute() or re.match(r"^[A-Za-z]:[\\/]|^\\\\", ev)):
+        raise AssetError("Chứng từ phải là đường dẫn đầy đủ tới tệp có thật, hoặc mã tham chiếu bắt đầu bằng 'ref:'")
+    if not src.is_file():
+        raise AssetError(f"Không thấy tệp chứng từ: {src.name}")
     if src.stat().st_size == 0 or src.stat().st_size > 200 * 1024**2:
         raise AssetError("Tệp chứng từ rỗng hoặc quá 200 MB")
     digest = sha256_file(src)

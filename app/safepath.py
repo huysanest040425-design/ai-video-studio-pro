@@ -105,3 +105,38 @@ def open_append(path):
         os.close(fd)
         raise
     return os.fdopen(fd, "a", encoding="utf-8", errors="replace")
+
+
+def write_text_replace(folder, name, text):
+    """Ghi tệp bằng tệp tạm tên độc quyền rồi os.replace: nếu tên đích đang là liên kết thì chính liên kết bị thay,
+    tệp đích của liên kết không bị đụng tới. folder phải là thư mục thật (không phải liên kết)."""
+    folder = Path(folder)
+    if is_link(folder) or not folder.is_dir():
+        raise UnsafePath(f"Thư mục ghi không hợp lệ: {folder}")
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise UnsafePath(f"Tên tệp không hợp lệ: {name!r}")
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix=".ghi-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, folder / name)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return folder / name
+
+
+def check_db_files(path):
+    """CSDL SQLite và các tệp đi kèm (-wal, -shm, -journal) không được là liên kết; thư mục chứa cũng vậy."""
+    p = Path(path)
+    if is_link(p.parent):
+        raise UnsafePath(f"Thư mục CSDL là liên kết: {p.parent}")
+    for q in (p, Path(str(p) + "-wal"), Path(str(p) + "-shm"), Path(str(p) + "-journal")):
+        if is_link(q):
+            raise UnsafePath(f"Tệp CSDL là liên kết: {q}")
+        if os.path.lexists(q) and not stat.S_ISREG(os.lstat(q).st_mode):
+            raise UnsafePath(f"Tệp CSDL không phải tệp thường: {q}")

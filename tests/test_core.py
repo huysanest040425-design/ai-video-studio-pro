@@ -78,7 +78,7 @@ def test_asset_must_be_real_media_and_rights_enum(env, tmp_path):
     aid, _ = import_asset(db, home, p)
     with pytest.raises(AssetError):
         set_rights(db, aid, "licensed")
-    set_rights(db, aid, "licensed", holder="Sanest", evidence="hop-dong-01.pdf")
+    set_rights(db, aid, "licensed", holder="Sanest", evidence="ref:hop-dong-01")
 
 
 def test_tampered_asset_detected_and_restored(env, tmp_path):
@@ -169,7 +169,7 @@ def test_T06_rights_unknown_blocks_commercial_approval(env, tmp_path):
 def test_T07_batch_isolates_failure(env, tmp_path):
     db, home = env
     ids = make_demo_assets(db, home)
-    vid, _ = import_asset(db, home, tone_wav(tmp_path / "v.wav", 0.5), rights_status="owned", holder="Huy", evidence="tu-thu")
+    vid, _ = import_asset(db, home, tone_wav(tmp_path / "v.wav", 0.5), rights_status="owned", holder="Huy", evidence="ref:tu-thu")
     for i in range(4):
         m = _small(ids, pid=f"b{i}")
         m["title"] = f"Video {i}"
@@ -495,7 +495,7 @@ def test_hashtag_alone_is_caught(env, tag):
 
 def _approved_job(db, home, tmp_path, rights="owned"):
     src = demo_image(tmp_path / "sp.png", 500, 500, "SP")
-    aid, _ = import_asset(db, home, src, rights_status=rights, holder="Sanest", evidence="hop-dong.pdf")
+    aid, _ = import_asset(db, home, src, rights_status=rights, holder="Sanest", evidence="ref:hop-dong")
     (home / "config").mkdir(exist_ok=True)
     (home / "config" / "approved_claims.json").write_text(json.dumps([
         {"text": "Giá 450.000đ áp dụng Tết 2027", "approved_by": "Anh Huy", "approved_on": "2026-12-19", "evidence": "tin nhắn"}],
@@ -652,7 +652,7 @@ def test_cli_exit_codes(env, tmp_path):
 def test_voice_track_and_loudness(env, tmp_path):
     db, home = env
     ids = make_demo_assets(db, home)
-    vid, _ = import_asset(db, home, tone_wav(tmp_path / "giong.wav", seconds=0.7), rights_status="owned", holder="Huy", evidence="tu-thu")
+    vid, _ = import_asset(db, home, tone_wav(tmp_path / "giong.wav", seconds=0.7), rights_status="owned", holder="Huy", evidence="ref:tu-thu")
     m = _small(ids, pid="voice")
     m["scenes"][0]["voice_asset_id"] = vid
     m.pop("music_asset_id")
@@ -828,8 +828,8 @@ def test_P1_old_worker_paused_late_cannot_touch_new_package(env, monkeypatch, st
 def test_P1_approval_invalid_after_holder_or_evidence_change(env, tmp_path, field):
     db, home = env
     jid, aid, _ = _approved_job(db, home, tmp_path)
-    kw = {"holder": "Sanest", "evidence": "hop-dong.pdf"}
-    kw[field] = "giá trị khác"
+    kw = {"holder": "Sanest", "evidence": "ref:hop-dong"}
+    kw[field] = "ref:giá trị khác" if field == "evidence" else "giá trị khác"
     set_rights(db, aid, "owned", **kw)  # trạng thái vẫn 'owned'
     assert not jobs.verify_approval(db, jid, "commercial")
     assert not jobs.verify_approval(db, jid, "technical")
@@ -857,7 +857,7 @@ def test_P1_approval_record_anchors_full_rights_snapshot(env, tmp_path):
     db, home = env
     jid, aid, _ = _approved_job(db, home, tmp_path)
     rec = json.loads(db.one("SELECT approvals_json FROM jobs WHERE id=?", (jid,))["approvals_json"])[-1]
-    assert rec["rights"][str(aid)]["holder"] == "Sanest" and rec["rights"][str(aid)]["evidence_path"] == "hop-dong.pdf"
+    assert rec["rights"][str(aid)]["holder"] == "Sanest" and rec["rights"][str(aid)]["evidence_path"] == "ref:hop-dong"
     assert all(rec["human_checks"][k] is True for k in jobs.HUMAN_CHECKS)
 
 
@@ -963,7 +963,7 @@ def test_P1_verify_is_atomic_against_concurrent_rights_change(env, tmp_path, mon
     assert jobs.verify_approval(db, jid, "commercial")
     assert seen["blocked"] is True
     monkeypatch.setattr(qa, "scan_claims", real)
-    set_rights(db, aid, "owned", holder="Người khác", evidence="hop-dong.pdf")
+    set_rights(db, aid, "owned", holder="Người khác", evidence="ref:hop-dong")
     assert not jobs.verify_approval(db, jid, "commercial")
 
 
@@ -996,3 +996,63 @@ def test_P1_reference_evidence_marked_metadata_only(env, tmp_path):
     jid, aid, _ = _approved_job(db, home, tmp_path)
     rec = json.loads(db.one("SELECT approvals_json FROM jobs WHERE id=?", (jid,))["approvals_json"])[-1]
     assert "mã tham chiếu" in rec["evidence_check"][str(aid)]
+
+
+# ---------------- Bản 0.1.6: các điểm chặn trong phản biện V6 ----------------
+
+def test_P0_demo_assets_not_written_through_links(env, tmp_path):
+    db, home = env
+    bait = tmp_path / "moi.png"
+    bait.write_bytes(b"giu nguyen")
+    st0 = bait.stat()
+    src = home / "cache" / "demo_src"
+    src.mkdir(parents=True, exist_ok=True)
+    for name in ("demo_nen_1.png", "demo_nen_2.png", "demo_nen_3.png", "demo_nhac.wav"):
+        (src / name).symlink_to(bait)
+    ids = make_demo_assets(db, home)
+    assert len(ids) == 4
+    assert bait.read_bytes() == b"giu nguyen" and bait.stat().st_mtime_ns == st0.st_mtime_ns
+
+
+@pytest.mark.parametrize("which", ["", "-wal", "-shm", "-journal"])
+def test_P0_database_refuses_links(tmp_path, which):
+    from app.storage import DB
+    from app.safepath import UnsafePath
+    d = tmp_path / "db"
+    d.mkdir()
+    bait = tmp_path / "moi.sqlite3"
+    bait.write_bytes(b"")
+    (d / ("studio.sqlite3" + which)).symlink_to(bait)
+    with pytest.raises(UnsafePath):
+        DB(d / "studio.sqlite3")
+    assert bait.read_bytes() == b""
+
+
+def test_P0_approval_json_not_written_through_link(env, tmp_path):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="duyet-lienket", n=1))
+    out = Path(jobs.run_job(db, home, jid))
+    bait = tmp_path / "moi.json"
+    bait.write_bytes(b"giu nguyen")
+    st0 = bait.stat()
+    (out / "approval.json").symlink_to(bait)
+    jobs.approve(db, jid, "Anh Huy", "technical", confirm=True)
+    assert bait.read_bytes() == b"giu nguyen" and bait.stat().st_mtime_ns == st0.st_mtime_ns
+    assert not (out / "approval.json").is_symlink()
+    assert json.loads((out / "approval.json").read_text(encoding="utf-8"))["approvals"][0]["kind"] == "technical"
+    assert jobs.verify_approval(db, jid, "technical")
+
+
+def test_P1_evidence_must_be_existing_file_or_explicit_reference(env, tmp_path):
+    db, home = env
+    src = demo_image(tmp_path / "c.png", 64, 64, "C")
+    for bad in (str(tmp_path / "khong_co.pdf"), "hop-dong.pdf", "chứng từ tự do", "ref:", "file:" + "a" * 64):
+        with pytest.raises(AssetError):
+            import_asset(db, home, src, rights_status="licensed", holder="Sanest", evidence=bad)
+    assert db.one("SELECT COUNT(*) n FROM assets")["n"] == 0
+    aid, _ = import_asset(db, home, src, rights_status="licensed", holder="Sanest", evidence="ref:HĐ-2026-01")
+    with pytest.raises(AssetError, match="Không thấy"):
+        set_rights(db, aid, "licensed", holder="Sanest", evidence=str(tmp_path / "mat.pdf"))
+    rec = db.one("SELECT r.evidence_path FROM assets a JOIN rights r ON r.id=a.rights_id WHERE a.id=?", (aid,))
+    assert rec["evidence_path"] == "ref:HĐ-2026-01"

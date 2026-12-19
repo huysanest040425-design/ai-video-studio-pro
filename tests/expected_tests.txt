@@ -1,3 +1,4 @@
+tests/test_core.py::test_P0_approval_json_not_written_through_link
 tests/test_core.py::test_P0_background_color_injection_rejected[#zzzzzz]
 tests/test_core.py::test_P0_background_color_injection_rejected[0x123456']
 tests/test_core.py::test_P0_background_color_injection_rejected[0x1234567]
@@ -7,6 +8,11 @@ tests/test_core.py::test_P0_background_color_injection_rejected[123456]
 tests/test_core.py::test_P0_background_color_injection_rejected[black:s=10x10,drawtext]
 tests/test_core.py::test_P0_background_color_injection_rejected[red]
 tests/test_core.py::test_P0_data_home_refuses_linked_subdir
+tests/test_core.py::test_P0_database_refuses_links[-journal]
+tests/test_core.py::test_P0_database_refuses_links[-shm]
+tests/test_core.py::test_P0_database_refuses_links[-wal]
+tests/test_core.py::test_P0_database_refuses_links[]
+tests/test_core.py::test_P0_demo_assets_not_written_through_links
 tests/test_core.py::test_P0_export_staging_link_refused
 tests/test_core.py::test_P0_import_refuses_links_in_store[kho_goc]
 tests/test_core.py::test_P0_import_refuses_links_in_store[tep_dich]
@@ -49,6 +55,7 @@ tests/test_core.py::test_P1_approval_requires_confirm_and_detects_tamper
 tests/test_core.py::test_P1_atomic_claim_two_real_processes
 tests/test_core.py::test_P1_cancel_within_5s_during_long_render
 tests/test_core.py::test_P1_enqueue_snapshot_and_dedupe
+tests/test_core.py::test_P1_evidence_must_be_existing_file_or_explicit_reference
 tests/test_core.py::test_P1_file_evidence_hash_checked
 tests/test_core.py::test_P1_heartbeat_extends_lease_during_long_step
 tests/test_core.py::test_P1_lease_expired_before_cancel_keeps_state

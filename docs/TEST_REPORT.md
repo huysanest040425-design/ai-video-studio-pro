@@ -1,7 +1,7 @@
-# TEST_REPORT · bản 0.1.5
+# TEST_REPORT · bản 0.1.6
 
 Nhật ký thô của lần chạy từ đúng tệp ZIP phát hành nằm cùng thư mục kết quả trên AI-HUB (TEST_RUN_LINUX.txt, TEST_REPORT_LINUX.json, DOCTOR_LINUX.json, kèm hash ZIP).
-Danh sách 101 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
+Danh sách 108 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
 
 **Windows 10/11: CHƯA CHẠY** (chưa có máy Windows kết nối; KIEM_TRA_MAY.ps1 chưa được chạy ở đâu).
 
@@ -27,3 +27,7 @@ Nhóm bài mới ở 0.1.4 (16 bài trong số này báo lỗi khi chạy trên 
 Nhóm bài mới ở 0.1.5 (7 bài, cả 7 báo lỗi khi chạy trên mã 0.1.4):
 - P0-01: thư mục logs là liên kết → job dừng có kiểm soát, không tạo tệp nào ngoài gốc dữ liệu; exports/.staging là liên kết và tệp nhật ký mặc định là liên kết tới tệp mồi → tệp mồi không đổi nội dung lẫn thời điểm sửa; data_home() từ chối khi assets là liên kết, không tạo original/derived bên ngoài; open_append từ chối ghi qua liên kết (O_NOFOLLOW trên POSIX, kiểm thuộc tính reparse trên Windows). Nhật ký chỉ được ghi sau khi thư mục logs đã được kiểm; tệp stderr tạm của FFmpeg tạo bằng tên độc quyền.
 - P1-02: verify_approval chạy trong một giao dịch ghi độc quyền; đúng lúc đang quét cụm từ, kết nối khác đổi chủ sở hữu bị chặn tới khi verify xong, ngay sau đó verify trả False; rules_hash của lần kiểm thương mại phải trùng bản duyệt. Chứng từ là đường dẫn tuyệt đối tới tệp → sao vào kho chứng từ chỉ đọc và kiểm hash; sửa hoặc xóa bản trong kho → mất hiệu lực. Chứng từ là mã tham chiếu → bản duyệt ghi rõ "chỉ kiểm có ghi, người duyệt tự kiểm chứng từ thật".
+
+Nhóm bài mới ở 0.1.6 (7 bài, cả 7 báo lỗi khi chạy trên mã 0.1.5):
+- P0-01: tệp ảnh/âm thanh mẫu cài sẵn là liên kết tới tệp mồi → tệp mồi không đổi (ảnh mẫu tạo trong thư mục mới tên độc quyền, xóa sau khi nhập kho); tệp CSDL studio.sqlite3 hoặc -wal/-shm/-journal là liên kết → từ chối mở, tệp mồi không đổi; approval.json trong thư mục xuất là liên kết → liên kết bị thay bằng tệp thật qua tệp tạm + os.replace, tệp mồi không đổi nội dung lẫn thời điểm sửa.
+- P1-02: chứng từ phân loại rõ: đường dẫn tuyệt đối phải là tệp có thật (thiếu → từ chối cả khi nhập lẫn khi đổi quyền), mã tham chiếu phải bắt đầu bằng ref: hoặc generated:, các dạng khác (tên tệp tương đối, chuỗi tự do, 'ref:' rỗng, tự gõ 'file:') bị từ chối; không có bản ghi tài sản nào được tạo khi chứng từ sai.

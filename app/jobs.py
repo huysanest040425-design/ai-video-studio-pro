@@ -14,7 +14,7 @@ from pathlib import Path
 from . import render, qa, __version__
 from . import ffmpeg as ff
 from .assets import sha256_file, asset_sha, verify_asset, AssetError, rights_record, commercial_rights_issue, evidence_kind
-from .safepath import base_of, safe_dir, is_link, open_append, UnsafePath
+from .safepath import base_of, safe_dir, is_link, open_append, write_text_replace, UnsafePath
 from .manifest import validate, resolve_format, ManifestError, content_hash, total_ms
 from .storage import now, DB
 from .textimg import CaptionTooLong
@@ -438,7 +438,11 @@ def approve(db, jid, reviewer, kind="technical", confirm=False, home=None, human
         apps = json.loads(job["approvals_json"] or "[]") + [rec]
         c.execute("UPDATE jobs SET approvals_json=?, status='succeeded', updated_at=? WHERE id=?",
                   (json.dumps(apps, ensure_ascii=False), now(), jid))
-    (out / "approval.json").write_text(json.dumps({"approvals": apps}, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:  # bản sao tham khảo trong thư mục xuất; bản gốc nằm trong CSDL. Không ghi qua liên kết.
+        out_dir = safe_dir(base_of(home), "exports", out.name, create=False)
+        write_text_replace(out_dir, "approval.json", json.dumps({"approvals": apps}, ensure_ascii=False, indent=2))
+    except (UnsafePath, OSError):
+        pass
     return rec
 
 

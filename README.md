@@ -1,4 +1,4 @@
-# AI VIDEO STUDIO PRO · bản 0.1.5 (G1.1)
+# AI VIDEO STUDIO PRO · bản 0.1.6 (G1.1)
 
 Phần mềm dựng video trên Windows, giao diện tiếng Việt, chạy offline, **không cần API, 0 đồng**.
 
@@ -13,7 +13,7 @@ Nhấp đúp **START_STUDIO.bat** (được tạo ở bước 2).
 ## Bản này làm được gì
 - Studio: tiêu đề, mỗi dòng kịch bản là một cảnh, chọn ảnh/video, nhạc → **BẮT ĐẦU SẢN XUẤT**; nút Hủy dừng trong vài giây.
 - Xuất gói: `video.mp4` (H.264/AAC, 9:16 · 16:9 · 4:5 · 1:1, 30 fps), `subtitles.srt`, `thumbnail.png`, `caption.txt`, `qa_report.json`, `project_manifest.json`.
-- Kho tài sản: kiểm tra đúng là ảnh/video/âm thanh thật, SHA256, chống trùng, giữ bản gốc, phát hiện bản lưu bị sửa; quyền sử dụng theo danh mục cố định, quyền thương mại phải có chủ sở hữu + chứng từ.
+- Kho tài sản: kiểm tra đúng là ảnh/video/âm thanh thật, SHA256, chống trùng, giữ bản gốc, phát hiện bản lưu bị sửa; quyền sử dụng theo danh mục cố định, quyền thương mại phải có chủ sở hữu + chứng từ (chọn tệp chứng từ có thật để phần mềm lưu và kiểm hash, hoặc ghi mã tham chiếu dạng `ref:số-hợp-đồng`; mã tham chiếu chỉ được kiểm là có ghi, người duyệt tự kiểm giấy tờ thật).
 - Hàng đợi bền vững: nhận việc nguyên tử, nhịp tim, tắt máy giữa chừng thì chạy tiếp từ bước đã xong (kiểm hash), lỗi tạm thời thử lại tối đa 3 lần, lỗi một video không chặn video khác.
 - Kiểm định tự động: kích thước, FPS, thời lượng, lệch tiếng, khung đen, độ to −14 LUFS và đỉnh thật ≤ −1 dBTP, phụ đề khớp từng cảnh, **chặn giá/ưu đãi/công dụng sức khỏe** chưa có chứng từ duyệt, cảnh báo tài sản chưa đủ quyền.
 - Duyệt 2 lớp: duyệt kỹ thuật (nội bộ) và duyệt thương mại (cần đủ quyền); ghi hash cả gói, sửa tệp sau duyệt thì bản duyệt mất hiệu lực.

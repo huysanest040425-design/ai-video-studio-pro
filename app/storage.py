@@ -37,10 +37,14 @@ MIGRATIONS = [("jobs", "manifest_json", "TEXT"), ("jobs", "manifest_hash", "TEXT
 
 class DB:
     def __init__(self, path):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        from .safepath import check_db_files
+        if not Path(path).parent.is_dir():
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        check_db_files(path)  # không mở CSDL qua liên kết (tệp chính lẫn -wal/-shm/-journal)
         self.path = str(path)
         self.conn = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        check_db_files(path)  # kiểm lại sau khi mở (tệp đi kèm có thể vừa được tạo)
         self.conn.executescript(SCHEMA)
         for table, col, typ in MIGRATIONS:
             cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
