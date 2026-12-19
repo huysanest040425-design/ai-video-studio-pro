@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Commit cần thử (mặc định: bản 0.1.8)"
-        default: "1fffbe2fbb7465bc60df422b8e60565508961385"
+        description: "Commit cần thử (mặc định: bản 0.1.9)"
+        default: "dd5c71d79f3c4cc9e079df6274f4311e21c1090d"
       version:
         description: "Số phiên bản"
-        default: "0.1.8"
+        default: "0.1.9"
   push:
     branches: [ci-windows]
 permissions:
@@ -19,8 +19,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 75
     env:
-      REF: ${{ github.event.inputs.ref || '1fffbe2fbb7465bc60df422b8e60565508961385' }}
-      VER: ${{ github.event.inputs.version || '0.1.8' }}
+      REF: ${{ github.event.inputs.ref || 'dd5c71d79f3c4cc9e079df6274f4311e21c1090d' }}
+      VER: ${{ github.event.inputs.version || '0.1.9' }}
     steps:
       - uses: actions/checkout@v4
         with:
