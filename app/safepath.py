@@ -101,6 +101,8 @@ def open_append(path):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or is_link(p):
             raise UnsafePath(f"Tệp nhật ký không phải tệp thường: {p}")
+        if st.st_nlink > 1:
+            raise UnsafePath(f"Tệp nhật ký có liên kết cứng (hard link): {p}")
     except Exception:
         os.close(fd)
         raise
@@ -138,5 +140,9 @@ def check_db_files(path):
     for q in (p, Path(str(p) + "-wal"), Path(str(p) + "-shm"), Path(str(p) + "-journal")):
         if is_link(q):
             raise UnsafePath(f"Tệp CSDL là liên kết: {q}")
-        if os.path.lexists(q) and not stat.S_ISREG(os.lstat(q).st_mode):
-            raise UnsafePath(f"Tệp CSDL không phải tệp thường: {q}")
+        if os.path.lexists(q):
+            st = os.lstat(q)
+            if not stat.S_ISREG(st.st_mode):
+                raise UnsafePath(f"Tệp CSDL không phải tệp thường: {q}")
+            if st.st_nlink > 1:  # liên kết cứng: ghi vào đây là ghi vào một tệp khác ngoài vùng dữ liệu
+                raise UnsafePath(f"Tệp CSDL có liên kết cứng (hard link): {q}")

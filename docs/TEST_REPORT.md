@@ -1,7 +1,7 @@
-# TEST_REPORT · bản 0.1.6
+# TEST_REPORT · bản 0.1.7
 
 Nhật ký thô của lần chạy từ đúng tệp ZIP phát hành nằm cùng thư mục kết quả trên AI-HUB (TEST_RUN_LINUX.txt, TEST_REPORT_LINUX.json, DOCTOR_LINUX.json, kèm hash ZIP).
-Danh sách 108 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
+Danh sách 113 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
 
 **Windows 10/11: CHƯA CHẠY** (chưa có máy Windows kết nối; KIEM_TRA_MAY.ps1 chưa được chạy ở đâu).
 
@@ -31,3 +31,7 @@ Nhóm bài mới ở 0.1.5 (7 bài, cả 7 báo lỗi khi chạy trên mã 0.1.4
 Nhóm bài mới ở 0.1.6 (7 bài, cả 7 báo lỗi khi chạy trên mã 0.1.5):
 - P0-01: tệp ảnh/âm thanh mẫu cài sẵn là liên kết tới tệp mồi → tệp mồi không đổi (ảnh mẫu tạo trong thư mục mới tên độc quyền, xóa sau khi nhập kho); tệp CSDL studio.sqlite3 hoặc -wal/-shm/-journal là liên kết → từ chối mở, tệp mồi không đổi; approval.json trong thư mục xuất là liên kết → liên kết bị thay bằng tệp thật qua tệp tạm + os.replace, tệp mồi không đổi nội dung lẫn thời điểm sửa.
 - P1-02: chứng từ phân loại rõ: đường dẫn tuyệt đối phải là tệp có thật (thiếu → từ chối cả khi nhập lẫn khi đổi quyền), mã tham chiếu phải bắt đầu bằng ref: hoặc generated:, các dạng khác (tên tệp tương đối, chuỗi tự do, 'ref:' rỗng, tự gõ 'file:') bị từ chối; không có bản ghi tài sản nào được tạo khi chứng từ sai.
+
+Nhóm bài mới ở 0.1.7 (5 bài, cả 5 báo lỗi khi chạy trên mã 0.1.6):
+- P0-01 liên kết cứng: studio.sqlite3 hoặc -wal là hard link tới CSDL ngoài vùng dữ liệu → từ chối mở, tệp ngoài không đổi byte/mtime, không có bảng nào được tạo; tệp nhật ký là hard link → từ chối ghi; tệp đích trong kho tài sản là hard link tới tệp ngoài → không chmod, không ghi, tệp ngoài giữ nguyên quyền và nội dung (áp dụng cả kho chứng từ). Báo cáo doctor --out và selftest ghi bằng tệp tạm + os.replace.
+- P1-02 chứng từ dạng cũ: dòng quyền từ CSDL cũ có chứng từ không phải 'file:' đã lưu cũng không phải 'ref:'/'generated:' (vd. đường dẫn PDF tuyệt đối thiếu tệp) → bản duyệt cũ hết hiệu lực, duyệt thương mại bị từ chối với lời nhắc nhập lại chứng từ, dữ liệu không bị tự đổi thành mã tham chiếu; nhập lại 'ref:' rồi duyệt lại thì hợp lệ.

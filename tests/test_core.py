@@ -1056,3 +1056,72 @@ def test_P1_evidence_must_be_existing_file_or_explicit_reference(env, tmp_path):
         set_rights(db, aid, "licensed", holder="Sanest", evidence=str(tmp_path / "mat.pdf"))
     rec = db.one("SELECT r.evidence_path FROM assets a JOIN rights r ON r.id=a.rights_id WHERE a.id=?", (aid,))
     assert rec["evidence_path"] == "ref:HĐ-2026-01"
+
+
+# ---------------- Bản 0.1.7: các điểm chặn trong phản biện V7 ----------------
+
+@pytest.mark.parametrize("which", ["", "-wal"])
+def test_P0_database_refuses_hard_links(tmp_path, which):
+    import os
+    import sqlite3
+    from app.storage import DB
+    from app.safepath import UnsafePath
+    d = tmp_path / "db"
+    d.mkdir()
+    bait = tmp_path / "moi.sqlite3"
+    sqlite3.connect(bait).close()
+    raw0, st0 = bait.read_bytes(), bait.stat()
+    os.link(bait, d / ("studio.sqlite3" + which))
+    with pytest.raises(UnsafePath, match="liên kết cứng"):
+        DB(d / "studio.sqlite3")
+    assert bait.read_bytes() == raw0 and bait.stat().st_mtime_ns == st0.st_mtime_ns
+    c = sqlite3.connect(bait)
+    assert c.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] == 0
+    c.close()
+
+
+def test_P0_log_append_refuses_hard_link(tmp_path):
+    import os
+    from app.safepath import open_append, UnsafePath
+    bait = tmp_path / "moi.log"
+    bait.write_bytes(b"x")
+    os.link(bait, tmp_path / "job.log")
+    with pytest.raises(UnsafePath):
+        open_append(tmp_path / "job.log")
+    assert bait.read_bytes() == b"x"
+
+
+def test_P1_legacy_unclassified_evidence_fails_closed(env, tmp_path):
+    """Dòng quyền từ CSDL cũ có chứng từ là đường dẫn PDF tuyệt đối (thiếu tệp): không được duyệt thương mại,
+    bản duyệt cũ không còn hiệu lực; phải nhập lại chứng từ."""
+    db, home = env
+    jid, aid, _ = _approved_job(db, home, tmp_path)
+    legacy = str(tmp_path / "hop_dong_cu.pdf")
+    db.x("UPDATE rights SET evidence_path=? WHERE id=(SELECT rights_id FROM assets WHERE id=?)", (legacy, aid))
+    assert not jobs.verify_approval(db, jid, "commercial")
+    with pytest.raises(ValueError, match="dạng cũ"):
+        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
+    row = db.one("SELECT r.evidence_path FROM assets a JOIN rights r ON r.id=a.rights_id WHERE a.id=?", (aid,))
+    assert row["evidence_path"] == legacy  # không tự đổi thành mã tham chiếu
+    set_rights(db, aid, "owned", holder="Sanest", evidence="ref:hop-dong-moi")
+    jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
+    assert jobs.verify_approval(db, jid, "commercial")
+
+
+def test_P0_store_refuses_hard_linked_destination(env, tmp_path):
+    """Tệp đích trong kho là liên kết cứng tới tệp ngoài: không chmod, không ghi; tệp ngoài giữ nguyên quyền và nội dung."""
+    import hashlib
+    import os
+    db, home = env
+    src = demo_image(tmp_path / "hl.png", 64, 64, "H")
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
+    bait = tmp_path / "moi.png"
+    bait.write_bytes(b"giu nguyen")
+    bait.chmod(0o444)
+    mode0 = bait.stat().st_mode
+    d = home / "assets" / "original" / digest[:2]
+    d.mkdir(parents=True)
+    os.link(bait, d / (digest + ".png"))
+    with pytest.raises(AssetError, match="liên kết cứng"):
+        import_asset(db, home, src)
+    assert bait.read_bytes() == b"giu nguyen" and bait.stat().st_mode == mode0

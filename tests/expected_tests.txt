@@ -8,6 +8,8 @@ tests/test_core.py::test_P0_background_color_injection_rejected[123456]
 tests/test_core.py::test_P0_background_color_injection_rejected[black:s=10x10,drawtext]
 tests/test_core.py::test_P0_background_color_injection_rejected[red]
 tests/test_core.py::test_P0_data_home_refuses_linked_subdir
+tests/test_core.py::test_P0_database_refuses_hard_links[-wal]
+tests/test_core.py::test_P0_database_refuses_hard_links[]
 tests/test_core.py::test_P0_database_refuses_links[-journal]
 tests/test_core.py::test_P0_database_refuses_links[-shm]
 tests/test_core.py::test_P0_database_refuses_links[-wal]
@@ -18,10 +20,12 @@ tests/test_core.py::test_P0_import_refuses_links_in_store[kho_goc]
 tests/test_core.py::test_P0_import_refuses_links_in_store[tep_dich]
 tests/test_core.py::test_P0_import_refuses_links_in_store[thu_muc_hash]
 tests/test_core.py::test_P0_import_refuses_links_in_store[vung_nhap]
+tests/test_core.py::test_P0_log_append_refuses_hard_link
 tests/test_core.py::test_P0_log_append_refuses_link
 tests/test_core.py::test_P0_logs_link_nothing_written_outside
 tests/test_core.py::test_P0_reference_media_rejected_offline
 tests/test_core.py::test_P0_staging_link_with_log_bait_untouched
+tests/test_core.py::test_P0_store_refuses_hard_linked_destination
 tests/test_core.py::test_P0_unsafe_ids_rejected[../thoat]
 tests/test_core.py::test_P0_unsafe_ids_rejected[..\\thoat]
 tests/test_core.py::test_P0_unsafe_ids_rejected[5]
@@ -60,6 +64,7 @@ tests/test_core.py::test_P1_file_evidence_hash_checked
 tests/test_core.py::test_P1_heartbeat_extends_lease_during_long_step
 tests/test_core.py::test_P1_lease_expired_before_cancel_keeps_state
 tests/test_core.py::test_P1_lease_expired_before_error_handler_keeps_state
+tests/test_core.py::test_P1_legacy_unclassified_evidence_fails_closed
 tests/test_core.py::test_P1_long_caption_shrinks_or_refuses_never_truncates
 tests/test_core.py::test_P1_lost_lease_stops_old_worker
 tests/test_core.py::test_P1_old_worker_cannot_touch_new_workers_package

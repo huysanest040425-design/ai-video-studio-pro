@@ -101,8 +101,9 @@ def main(argv=None):
         rep = doctor.check()
         txt = json.dumps(rep, ensure_ascii=False, indent=2)
         if args.out:
+            from .safepath import write_text_replace
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.out).write_text(txt, encoding="utf-8")
+            write_text_replace(Path(args.out).parent, Path(args.out).name, txt)
         print(txt)
         return 0 if rep["ready"] else 2
     if args.cmd == "selftest":

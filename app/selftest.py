@@ -7,6 +7,8 @@ import sys
 import time
 from pathlib import Path
 
+from .safepath import write_text_replace
+
 
 class _Count:
     def __init__(self):
@@ -38,7 +40,7 @@ def main(out_dir):
     t0 = time.time()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
         code = pytest.main(["-q", "-p", "no:cacheprovider", "--rootdir", str(root), str(root / "tests")], plugins=[cnt])
-    (out / "TEST_RUN.txt").write_text(buf.getvalue(), encoding="utf-8")
+    write_text_replace(out, "TEST_RUN.txt", buf.getvalue())
     try:
         import PySide6
         qt = PySide6.__version__
@@ -59,6 +61,6 @@ def main(out_dir):
            "not_passed": cnt.failed_names, "seconds": round(time.time() - t0, 1),
            "os": f"{platform.system()} {platform.release()} {platform.version()}", "python": sys.version.split()[0],
            "python_bits": 64 if sys.maxsize > 2**32 else 32, "ffmpeg": ffv, "pyside6": qt}
-    (out / "TEST_REPORT.json").write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text_replace(out, "TEST_REPORT.json", json.dumps(rep, ensure_ascii=False, indent=2))
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     return 0 if ok else 1

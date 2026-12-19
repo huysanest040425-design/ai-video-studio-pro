@@ -138,6 +138,8 @@ def import_asset(db, home, src, tags="", rights_status="unknown", holder=None, e
         if is_link(dest):
             raise AssetError(f"Kho có liên kết lạ tại {dest.name}; không ghi")
         if os.path.lexists(dest):  # bản lưu cũ hỏng: thay bằng bản vừa kiểm
+            if os.lstat(dest).st_nlink > 1:  # liên kết cứng: không đổi quyền của tệp dùng chung inode
+                raise AssetError(f"Kho có tệp liên kết cứng lạ tại {dest.name}; không ghi")
             os.chmod(dest, stat.S_IWRITE | stat.S_IREAD)
         os.replace(tmp, dest)
         check_file_inside(store, dest)
@@ -221,10 +223,13 @@ def commercial_rights_issue(rec, home=None) -> str:
         return "thiếu chủ sở hữu"
     if not (rec.get("evidence_path") or "").strip():
         return "thiếu chứng từ quyền sử dụng"
+    ev = rec.get("evidence_path").strip()
+    if not (ev.startswith(EVIDENCE_FILE) or ev.startswith(REF_PREFIXES)):
+        return "chứng từ dạng cũ chưa phân loại (không phải tệp đã lưu, cũng không phải 'ref:'); nhập lại chứng từ"
     if home is None:
         from .paths import data_home
         home = data_home()
-    return evidence_issue(home, rec.get("evidence_path"))
+    return evidence_issue(home, ev)
 
 
 EVIDENCE_FILE = "file:"
@@ -268,6 +273,8 @@ def store_evidence(home, evidence):
         if os.path.lexists(dest):
             if sha256_file(check_file_inside(base, dest)) == digest:
                 return EVIDENCE_FILE + digest + ext
+            if os.lstat(dest).st_nlink > 1:  # liên kết cứng: không đổi quyền của tệp dùng chung inode
+                raise AssetError(f"Kho có tệp liên kết cứng lạ tại {dest.name}; không ghi")
             os.chmod(dest, stat.S_IWRITE | stat.S_IREAD)
         fd, tmp_name = tempfile.mkstemp(prefix=digest[:16] + "-", suffix=".tmp", dir=folder)
         tmp = Path(tmp_name)
