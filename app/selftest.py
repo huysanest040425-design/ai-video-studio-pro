@@ -53,7 +53,8 @@ def main(out_dir):
     missing = sorted(e for e in expected if e not in cnt.passed_ids)
     ok = (int(code) == 0 and cnt.c["failed"] == 0 and cnt.c["error"] == 0 and cnt.c["skipped"] == 0
           and expected and not missing)
-    rep = {"app_version": __version__, "result": "ĐẠT" if ok else "CHƯA ĐẠT", "pytest_exit_code": int(code), **cnt.c,
+    import os
+    rep = {"run_id": os.environ.get("AIVSP_RUN_ID", ""), "app_version": __version__, "result": "ĐẠT" if ok else "CHƯA ĐẠT", "pytest_exit_code": int(code), **cnt.c,
            "expected": len(expected), "missing_expected": missing,
            "not_passed": cnt.failed_names, "seconds": round(time.time() - t0, 1),
            "os": f"{platform.system()} {platform.release()} {platform.version()}", "python": sys.version.split()[0],

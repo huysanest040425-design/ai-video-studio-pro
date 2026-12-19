@@ -26,6 +26,9 @@ tests/test_core.py::test_P0_unsafe_ids_rejected[c\xf3-d\u1ea5u]
 tests/test_core.py::test_P0_unsafe_ids_rejected[nul]
 tests/test_core.py::test_P0_unsafe_ids_rejected[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]
 tests/test_core.py::test_P1_apostrophe_and_vietnamese_paths
+tests/test_core.py::test_P1_approval_invalid_after_claim_removed
+tests/test_core.py::test_P1_approval_invalid_after_rights_revoked
+tests/test_core.py::test_P1_approval_invalid_after_source_tampered
 tests/test_core.py::test_P1_approval_requires_confirm_and_detects_tamper
 tests/test_core.py::test_P1_atomic_claim_two_real_processes
 tests/test_core.py::test_P1_cancel_within_5s_during_long_render
@@ -33,6 +36,7 @@ tests/test_core.py::test_P1_enqueue_snapshot_and_dedupe
 tests/test_core.py::test_P1_heartbeat_extends_lease_during_long_step
 tests/test_core.py::test_P1_long_caption_shrinks_or_refuses_never_truncates
 tests/test_core.py::test_P1_lost_lease_stops_old_worker
+tests/test_core.py::test_P1_old_worker_cannot_touch_new_workers_package
 tests/test_core.py::test_P1_srt_parser_catches_bad_files
 tests/test_core.py::test_P1_timeout_kills_ffmpeg
 tests/test_core.py::test_P1_transient_retry_capped_at_3
@@ -53,7 +57,13 @@ tests/test_core.py::test_approved_span_does_not_excuse_other_occurrence
 tests/test_core.py::test_asset_must_be_real_media_and_rights_enum
 tests/test_core.py::test_batch_bad_row_does_not_stop_others
 tests/test_core.py::test_cli_exit_codes
+tests/test_core.py::test_hashtag_alone_is_caught[B\u1ed3iB\u1ed5]
+tests/test_core.py::test_hashtag_alone_is_caught[Freeship]
+tests/test_core.py::test_hashtag_alone_is_caught[Gi\u1ea3mGi\xe150]
+tests/test_core.py::test_hashtag_alone_is_caught[TangDeKhang]
+tests/test_core.py::test_hashtag_alone_is_caught[tang_de_khang]
 tests/test_core.py::test_hashtag_and_final_caption_scanned
+tests/test_core.py::test_heartbeat_db_error_marks_lost
 tests/test_core.py::test_long_title_thumbnail_not_truncated
 tests/test_core.py::test_manifest_validation_misc
 tests/test_core.py::test_recover_caps_attempts

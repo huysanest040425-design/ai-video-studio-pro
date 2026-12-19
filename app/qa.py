@@ -18,11 +18,19 @@ FORBIDDEN = [
     (r"cam kết|100\s*%|tốt nhất|số 1|duy nhất|hiệu quả ngay", "cam kết tuyệt đối"),
 ]
 SRT_TIME = re.compile(r"(\d\d):([0-5]\d):([0-5]\d),(\d{3}) --> (\d\d):([0-5]\d):([0-5]\d),(\d{3})")
-RULES_VERSION = "qa-rules-2"
+RULES_VERSION = "qa-rules-3"
 
 
 def _norm(t):
     return unicodedata.normalize("NFC", (t or "").lower())
+
+
+def _unaccent(t):
+    t = unicodedata.normalize("NFD", t).replace("đ", "d").replace("Đ", "D")
+    return unicodedata.normalize("NFC", "".join(ch for ch in t if unicodedata.category(ch) != "Mn"))
+
+
+FORBIDDEN_PLAIN = [(_unaccent(p), label) for p, label in FORBIDDEN]
 
 
 def load_approved_claims(home):
@@ -36,29 +44,46 @@ def load_approved_claims(home):
 
 
 def scan_claims(texts, approved=()):
-    """Bắt cụm từ cấm. Một cụm chỉ được miễn khi nó nằm trọn trong một câu đã duyệt xuất hiện ở đúng vị trí đó."""
-    hits = []
+    """Bắt cụm từ cấm trên cả bản có dấu và bản bỏ dấu. Một cụm chỉ được miễn khi nằm trọn trong một câu đã duyệt
+    xuất hiện đúng tại vị trí đó."""
+    hits, seen = [], set()
     for t in texts:
-        low = _norm(t)
-        ok_spans = []
-        for a in approved:
-            start = low.find(a)
-            while a and start != -1:
-                ok_spans.append((start, start + len(a)))
-                start = low.find(a, start + 1)
-        for pat, label in FORBIDDEN:
-            for mt in re.finditer(pat, low):
-                if any(a0 <= mt.start() and mt.end() <= a1 for a0, a1 in ok_spans):
-                    continue
-                hits.append({"label": label, "text": mt.group(0), "in": t})
+        for variant, rules, appr in ((_norm(t), FORBIDDEN, list(approved)),
+                                     (_unaccent(_norm(t)), FORBIDDEN_PLAIN, [_unaccent(a) for a in approved])):
+            ok_spans = []
+            for a in appr:
+                start = variant.find(a)
+                while a and start != -1:
+                    ok_spans.append((start, start + len(a)))
+                    start = variant.find(a, start + 1)
+            for pat, label in rules:
+                for mt in re.finditer(pat, variant):
+                    if any(a0 <= mt.start() and mt.end() <= a1 for a0, a1 in ok_spans):
+                        continue
+                    key = (t, label, mt.start())
+                    if key not in seen:
+                        seen.add(key)
+                        hits.append({"label": label, "text": mt.group(0), "in": t})
     return hits
+
+
+def hashtag_words(tag):
+    """'#TangDeKhang' / 'tang_de_khang' / 'GiảmGiá50' -> 'tang de khang' ... để quét như câu thường."""
+    t = unicodedata.normalize("NFC", tag.lstrip("#").replace("_", " "))
+    out = []
+    for i, ch in enumerate(t):
+        prev = t[i - 1] if i else ""
+        if prev and prev != " " and ((ch.isupper() and not prev.isupper()) or (ch.isdigit() != prev.isdigit())):
+            out.append(" ")
+        out.append(ch)
+    return "".join(out)
 
 
 def content_texts(manifest, caption_file=None):
     """Mọi chữ sẽ xuất hiện với người xem: phụ đề, tiêu đề, mô tả, CTA, hashtag và caption.txt thành phẩm."""
     texts = [s.get("caption", "") for s in manifest["scenes"]]
     texts += [manifest.get("title", ""), manifest.get("post_caption", ""), manifest.get("cta", "")]
-    texts += [re.sub(r"(?<=[a-zà-ỹ])(?=[A-ZÀ-Ỹ0-9])", " ", t.lstrip("#")) for t in manifest.get("hashtags", [])]
+    texts += [hashtag_words(t) for t in manifest.get("hashtags", [])]
     if caption_file and Path(caption_file).is_file():
         texts.append(Path(caption_file).read_text(encoding="utf-8"))
     return texts
@@ -115,7 +140,7 @@ class MeasureError(RuntimeError):
 
 
 def loudness(video, should_cancel=lambda: False):
-    err = ff.analyze(["-i", str(video), "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"], should_cancel=should_cancel)
+    err = ff.analyze([*ff.safe_input(video)[2:], "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"], should_cancel=should_cancel)
     if "Summary:" not in err:
         raise MeasureError("Không đọc được kết quả đo độ to")
     tail = err[err.rfind("Summary:"):]
@@ -153,12 +178,12 @@ def run_qa(db, manifest, video, srt, expect_w, expect_h, fps, home=None, caption
         vd, ad = float(v[0].get("duration", got / 1000)), float(a[0].get("duration", got / 1000))
         add("Lệch hình-tiếng ≤ 100 ms", abs(vd - ad) * 1000 <= 100, f"{abs(vd - ad) * 1000:.0f} ms")
     try:
-        e = ff.analyze(["-v", "error", "-i", str(video), "-f", "null", "-"], should_cancel=should_cancel)
+        e = ff.analyze(["-v", "error", *ff.safe_input(video)[2:], "-f", "null", "-"], should_cancel=should_cancel)
         add("Giải mã toàn bộ không lỗi", not e.strip(), e.strip()[:200])
     except ff.FFmpegError as ex:
         add("Giải mã toàn bộ không lỗi", False, str(ex)[:200])
     try:
-        e = ff.analyze(["-i", str(video), "-vf", "blackdetect=d=0.5:pix_th=0.05", "-an", "-f", "null", "-"], should_cancel=should_cancel)
+        e = ff.analyze([*ff.safe_input(video)[2:], "-vf", "blackdetect=d=0.5:pix_th=0.05", "-an", "-f", "null", "-"], should_cancel=should_cancel)
         blacks = re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", e)
         add("Không có đoạn đen ≥ 0,5 s", not blacks, "; ".join(f"{s}-{t}s" for s, t in blacks))
     except ff.FFmpegError as ex:

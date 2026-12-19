@@ -79,7 +79,7 @@ def _mini_render(folder):
 
 def check():
     home = data_home()
-    r = {"os": f"{platform.system()} {platform.release()} ({platform.version()})", "machine": platform.machine(),
+    r = {"run_id": os.environ.get("AIVSP_RUN_ID", ""), "os": f"{platform.system()} {platform.release()} ({platform.version()})", "machine": platform.machine(),
          "cpu": platform.processor() or _run(["uname", "-p"]), "cpu_cores": os.cpu_count(), "ram_gb": ram_gb(),
          "python": sys.version.split()[0], "data_dir": str(home), "gpu": gpu()}
     du = shutil.disk_usage(home)

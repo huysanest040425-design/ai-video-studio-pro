@@ -138,6 +138,12 @@ def test_manifest_validation_misc(env):
         (lambda m: m["scenes"][1].update(id=m["scenes"][0]["id"].upper()), "trùng"),
         (lambda m: m["scenes"][0].update(caption="dòng\x07lạ"), "caption"),
         (lambda m: m.update(budget_vnd=0.0), "budget"),
+        (lambda m: m.update(format=False), "format"),
+        (lambda m: m.update(format=[]), "format"),
+        (lambda m: m["format"].update(aspect=["9:16"]), "Tỷ lệ"),
+        (lambda m: m["format"].update(aspect={"a": 1}), "Tỷ lệ"),
+        (lambda m: m.update(scenes={}), "cảnh"),
+        (lambda m: m.update(hashtags="QuaTet"), "hashtags"),
     ]:
         m = _small(ids, pid="v")
         mutate(m)
@@ -155,7 +161,7 @@ def test_T06_rights_unknown_blocks_commercial_approval(env, tmp_path):
     rep = _qa(out)
     assert rep["technical_pass"] and not rep["commercial_ok"]
     with pytest.raises(ValueError, match="thương mại"):
-        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
+        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
     jobs.approve(db, jid, "Anh Huy", "technical", confirm=True)
     assert not jobs.verify_approval(db, jid, "commercial") and jobs.verify_approval(db, jid, "technical")
 
@@ -239,6 +245,58 @@ def test_P1_lost_lease_stops_old_worker(env, monkeypatch):
     assert time.monotonic() - t0 < 10
     row = db.one("SELECT status, worker_id FROM jobs WHERE id=?", (jid,))
     assert row["worker_id"] == "tien-trinh-khac" and row["status"] == "running"  # worker cũ không ghi đè
+
+
+def test_P1_old_worker_cannot_touch_new_workers_package(env, monkeypatch):
+    """A đang dựng thì mất lease; B nhận lại, dựng và công bố; A chạy tiếp rồi bị chặn, gói và CSDL của B không đổi."""
+    db, home = env
+    from app.storage import DB
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="ab", n=1))
+    monkeypatch.setattr(jobs, "HB_EVERY", 3600)  # A không gia hạn (giả lập treo)
+    gate = threading.Event()
+    real = render.render_scene
+    first = {"done": False}
+
+    def maybe_slow(*a, **k):
+        if not first["done"]:
+            first["done"] = True
+            gate.wait(60)  # A dừng giữa bước dựng
+        return real(*a, **k)
+    monkeypatch.setattr(render, "render_scene", maybe_slow)
+    res = {}
+    dba = DB(db.path)
+
+    def run_a():
+        try:
+            res["a"] = jobs.run_job(dba, home, jid)
+        except Exception as e:
+            res["a"] = e
+    ta = threading.Thread(target=run_a)
+    ta.start()
+    for _ in range(100):
+        if first["done"]:
+            break
+        time.sleep(0.05)
+    db.x("UPDATE jobs SET lease_until=0 WHERE id=?", (jid,))
+    jobs.recover_stale(db)
+    db.x("UPDATE jobs SET next_try_at=0 WHERE id=?", (jid,))
+    out_b = Path(jobs.run_job(db, home, jid))  # B
+    snap = {f: sha256_file(out_b / f) for f in jobs.EXPORT_FILES}
+    row_b = dict(db.one("SELECT status, output_dir, package_json FROM jobs WHERE id=?", (jid,)))
+    gate.set()
+    ta.join(120)
+    dba.close()
+    assert isinstance(res["a"], jobs.LostLease), res["a"]
+    assert {f: sha256_file(out_b / f) for f in jobs.EXPORT_FILES} == snap
+    assert dict(db.one("SELECT status, output_dir, package_json FROM jobs WHERE id=?", (jid,))) == row_b
+    assert row_b["status"] == "waiting_review" and Path(row_b["output_dir"]) == out_b
+
+
+def test_heartbeat_db_error_marks_lost(env, tmp_path):
+    hb = jobs._Heartbeat(str(tmp_path / "khong-ton-tai" / "x" / "db.sqlite3"), 1, "t")
+    hb.run()
+    assert hb.lost.is_set()
 
 
 def test_P1_heartbeat_extends_lease_during_long_step(env, monkeypatch):
@@ -356,17 +414,31 @@ def test_P1_transient_retry_capped_at_3(env, monkeypatch):
     assert row["status"] == "failed" and row["attempt"] == 3 and res[jid][0] == "error"
 
 
-def test_P0_reference_media_rejected_offline(env, tmp_path):
+def test_P0_reference_media_rejected_offline(env, tmp_path, monkeypatch):
     db, home = env
     hls = tmp_path / "tham_chieu.mp4"
     hls.write_text("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://example.invalid/a.ts\n#EXT-X-ENDLIST\n", encoding="utf-8")
     ffc = tmp_path / "noi.mp4"
     ffc.write_text("ffconcat version 1.0\nfile /etc/hostname\n", encoding="utf-8")
-    t0 = time.monotonic()
-    for f in (hls, ffc):
-        with pytest.raises(AssetError):
+    wav = tone_wav(tmp_path / "a.wav", 0.3)
+    ffc_local = tmp_path / "noi_wav.mp4"
+    ffc_local.write_text("ffconcat version 1.0\nfile a.wav\n", encoding="utf-8")
+    called = []
+    real_probe = ff.probe
+
+    def spy(path, *a, **k):
+        called.append(str(path))
+        return real_probe(path, *a, **k)
+    import app.assets as assets_mod
+    monkeypatch.setattr(assets_mod.ff, "probe", spy)
+    for f in (hls, ffc, ffc_local):
+        with pytest.raises(AssetError, match="chữ ký"):
             import_asset(db, home, f)
-    assert time.monotonic() - t0 < 30
+    assert called == []  # chặn từ chữ ký đầu tệp, FFmpeg không hề mở tệp
+    # lớp thứ hai: kể cả khi gọi thẳng, danh sách demuxer chặn ngay bước dò, không đọc tệp tham chiếu
+    with pytest.raises(ff.FFmpegError, match="whitelist|Invalid"):
+        real_probe(ffc_local)
+    assert real_probe(wav)["format"]["format_name"] == "wav"
 
 
 def test_T18_forbidden_claims_detected():
@@ -408,6 +480,58 @@ def test_hashtag_and_final_caption_scanned(env):
     assert not rep["technical_pass"] and not rep["commercial_ok"]
 
 
+@pytest.mark.parametrize("tag", ["TangDeKhang", "tang_de_khang", "GiảmGiá50", "BồiBổ", "Freeship"])
+def test_hashtag_alone_is_caught(env, tag):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    m = _small(ids, pid="tagdon")
+    m["hashtags"] = [tag]
+    m.pop("post_caption", None)
+    jid, _ = jobs.enqueue(db, home, m)
+    rep = _qa(jobs.run_job(db, home, jid))
+    assert not rep["technical_pass"], tag
+
+
+def _approved_job(db, home, tmp_path, rights="owned"):
+    src = demo_image(tmp_path / "sp.png", 500, 500, "SP")
+    aid, _ = import_asset(db, home, src, rights_status=rights, holder="Sanest", evidence="hop-dong.pdf")
+    (home / "config").mkdir(exist_ok=True)
+    (home / "config" / "approved_claims.json").write_text(json.dumps([
+        {"text": "Giá 450.000đ áp dụng Tết 2027", "approved_by": "Anh Huy", "approved_on": "2026-12-19", "evidence": "tin nhắn"}],
+        ensure_ascii=False), encoding="utf-8")
+    m = {"schema": 1, "project_id": "tm", "title": "Quà Tết", "format": {"aspect": "1:1"}, "budget_vnd": 0,
+         "scenes": [{"id": "s1", "duration_ms": 800, "visual_asset_id": aid, "caption": "Giá 450.000đ áp dụng Tết 2027"}]}
+    jid, _ = jobs.enqueue(db, home, m)
+    jobs.run_job(db, home, jid)
+    jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
+    assert jobs.verify_approval(db, jid, "commercial")
+    return jid, aid, src
+
+
+def test_P1_approval_invalid_after_claim_removed(env, tmp_path):
+    db, home = env
+    jid, _, _ = _approved_job(db, home, tmp_path)
+    (home / "config" / "approved_claims.json").write_text("[]", encoding="utf-8")
+    assert not jobs.verify_approval(db, jid, "commercial")
+
+
+def test_P1_approval_invalid_after_rights_revoked(env, tmp_path):
+    db, home = env
+    jid, aid, _ = _approved_job(db, home, tmp_path)
+    set_rights(db, aid, "expired")
+    assert not jobs.verify_approval(db, jid, "commercial")
+    assert not jobs.verify_approval(db, jid, "technical")  # quy tắc đổi -> mọi bản duyệt cũ phải duyệt lại
+
+
+def test_P1_approval_invalid_after_source_tampered(env, tmp_path):
+    db, home = env
+    jid, aid, _ = _approved_job(db, home, tmp_path)
+    stored = Path(db.one("SELECT stored_path FROM assets WHERE id=?", (aid,))["stored_path"])
+    stored.chmod(0o644)
+    stored.write_bytes(stored.read_bytes()[:-10])
+    assert not jobs.verify_approval(db, jid, "commercial")
+
+
 def test_long_title_thumbnail_not_truncated(tmp_path):
     from app.textimg import thumbnail
     frame = demo_image(tmp_path / "f.png", 1080, 1920, "F")
@@ -438,12 +562,14 @@ def test_P1_approval_requires_confirm_and_detects_tamper(env):
         jobs.approve(db, jid, "Anh Huy", confirm=False)
     with pytest.raises(ValueError):
         jobs.approve(db, jid, "  ", confirm=True)
-    jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
+    with pytest.raises(ValueError, match="tự kiểm"):
+        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
+    jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
     assert jobs.verify_approval(db, jid, "commercial")
     (out / "caption.txt").write_text("sửa sau khi duyệt", encoding="utf-8")
     assert not jobs.verify_approval(db, jid, "commercial")
     with pytest.raises(ValueError, match="thay đổi"):
-        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
+        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
 
 
 def test_P1_srt_parser_catches_bad_files(env, tmp_path):

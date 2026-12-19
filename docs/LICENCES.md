@@ -1,4 +1,4 @@
-# Giấy phép thành phần · bản 0.1.2 (đọc từ metadata gói đã cài, 19/12/2026)
+# Giấy phép thành phần · bản 0.1.3 (đọc từ metadata gói đã cài, 19/12/2026)
 
 | Gói | Phiên bản | Giấy phép (SPDX) |
 |---|---|---|

@@ -59,20 +59,23 @@ def run(args, log_path=None, timeout=600, should_cancel=lambda: False, heartbeat
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=ef, stdin=subprocess.DEVNULL, cwd=cwd, **_NOWIN)
         t0 = last_hb = time.monotonic()
         reason = None
-        while p.poll() is None:
-            time.sleep(0.25)
-            now = time.monotonic()
-            if should_cancel():
-                reason = "cancel"
-            elif timeout and now - t0 > timeout:
-                reason = "timeout"
-            if reason:
+        try:
+            while p.poll() is None:
+                time.sleep(0.25)
+                now = time.monotonic()
+                if should_cancel():
+                    reason = "cancel"
+                elif timeout and now - t0 > timeout:
+                    reason = "timeout"
+                if reason:
+                    break
+                if now - last_hb >= 10:
+                    heartbeat()
+                    last_hb = now
+        finally:
+            if p.poll() is None:
                 p.kill()
                 p.wait(10)
-                break
-            if now - last_hb >= 10:
-                heartbeat()
-                last_hb = now
     err = tmp_err.read_text(encoding="utf-8", errors="replace") if tmp_err else ""
     if log:
         with open(log, "a", encoding="utf-8") as f:
@@ -88,6 +91,14 @@ def run(args, log_path=None, timeout=600, should_cancel=lambda: False, heartbeat
 
 
 SAFE_PROTO = ["-protocol_whitelist", "file"]
+# Demuxer được phép đọc tài sản (chặn concat/hls/playlist/tham chiếu ngay từ bước dò)
+MEDIA_DEMUXERS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,mp3,flac,ogg,aac"
+IMAGE_DEMUXERS = "image2,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe"
+
+
+def safe_input(path, demuxers=MEDIA_DEMUXERS):
+    """Tham số đầu vào an toàn cho một tệp tài sản: chỉ giao thức file + danh sách demuxer."""
+    return [*SAFE_PROTO, "-format_whitelist", demuxers, "-i", str(path)]
 ALLOWED_FORMATS = {
     "video": {"mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm", "avi"},
     "audio": {"wav", "mp3", "mov", "mp4", "m4a", "3gp", "3g2", "mj2", "flac", "ogg", "aac", "matroska", "webm"},
@@ -125,8 +136,9 @@ def analyze(args, timeout=600, should_cancel=lambda: False):
     return err
 
 
-def probe(path, timeout=60, should_cancel=lambda: False) -> dict:
-    cmd = [ffprobe_bin(), "-v", "error", *SAFE_PROTO, "-print_format", "json", "-show_format", "-show_streams", str(path)]
+def probe(path, timeout=60, should_cancel=lambda: False, demuxers=MEDIA_DEMUXERS) -> dict:
+    cmd = [ffprobe_bin(), "-v", "error", *SAFE_PROTO, "-format_whitelist", demuxers,
+           "-print_format", "json", "-show_format", "-show_streams", str(path)]
     code, out, err = _capture(cmd, timeout, should_cancel)
     if code != 0:
         raise FFmpegError(f"ffprobe không đọc được {Path(path).name}: {err[-300:]}")

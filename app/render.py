@@ -64,10 +64,10 @@ def render_scene(db, scene, w, h, fps, out_path, work, log_path, font_path=None,
         src = verify_asset(db, vis)
         k = kind_of(src)
         if k == "image":
-            args += [*SAFE_IN, "-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", "-i", str(src)]
+            args += ["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", *ff.safe_input(src, ff.IMAGE_DEMUXERS)]
             vf = _motion_filter(scene.get("motion", "none"), w, h, dur, fps)
         elif k == "video":
-            args += [*SAFE_IN, "-stream_loop", "-1", "-t", f"{dur:.3f}", "-i", str(src)]
+            args += ["-stream_loop", "-1", "-t", f"{dur:.3f}", *ff.safe_input(src)]
             vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps}"
         else:
             raise ValueError(f"Cảnh {scene['id']}: tài sản hình không phải ảnh/video")
@@ -75,10 +75,10 @@ def render_scene(db, scene, w, h, fps, out_path, work, log_path, font_path=None,
         bg = color(scene.get("background", "0x1a1a2e"))
         args += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", f"color=c={bg}:s={w}x{h}:r={fps}"]
         vf = "setsar=1"
-    args += [*SAFE_IN, "-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", "-i", str(ov)]
+    args += ["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", *ff.safe_input(ov, ff.IMAGE_DEMUXERS)]
     voice = scene.get("voice_asset_id")
     if voice is not None:
-        args += [*SAFE_IN, "-i", str(verify_asset(db, voice))]
+        args += ff.safe_input(verify_asset(db, voice))
         af = f"[2:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:{dur:.3f}[a]"
     else:
         args += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -113,11 +113,11 @@ def concat(segments, out_path, work, log_path, ctl=None):
 def finalize(db, manifest, joined, out_path, log_path, ctl=None):
     ctl = ctl or Ctl()
     """Trộn nhạc nền (nếu có) và chuẩn âm lượng -14 LUFS, đỉnh -1.5 dBTP."""
-    args = [*SAFE_IN, "-i", str(joined)]
+    args = ff.safe_input(joined)
     music = manifest.get("music_asset_id")
     norm = "loudnorm=I=-14:TP=-1.5:LRA=11"
     if music is not None:
-        args += [*SAFE_IN, "-stream_loop", "-1", "-i", str(verify_asset(db, music))]
+        args += ["-stream_loop", "-1", *ff.safe_input(verify_asset(db, music))]
         vol = float(manifest.get("music_volume", 0.18))
         fc = (f"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={vol}[m];"
               f"[0:a][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{norm}[a]")
@@ -156,7 +156,7 @@ def write_thumbnail(video, manifest, path, work, log_path, font_path=None, ctl=N
     ctl = ctl or Ctl()
     frame = work / "thumb_frame.png"
     at = min(1.0, total_ms(manifest) / 2000)
-    ctl.run(["-ss", f"{at:.2f}", "-i", str(video), "-frames:v", "1", str(frame)], log_path)
+    ctl.run(["-ss", f"{at:.2f}", *ff.safe_input(video), "-frames:v", "1", str(frame)], log_path)
     return textimg.thumbnail(frame, manifest.get("title", ""), path, font_path)
 
 

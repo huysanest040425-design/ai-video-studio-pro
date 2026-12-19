@@ -39,13 +39,13 @@ def color(value):
 
 
 def resolve_format(m):
-    fmt = m.get("format") or {}
+    fmt = m.get("format", {})
     if not isinstance(fmt, dict):
         raise ManifestError("format phải là đối tượng")
     if set(fmt) - {"aspect", "fps"}:
         raise ManifestError("format chỉ nhận aspect và fps")
     aspect = fmt.get("aspect", "9:16")
-    if aspect not in FORMATS:
+    if not isinstance(aspect, str) or aspect not in FORMATS:
         raise ManifestError(f"Tỷ lệ không hỗ trợ: {aspect}")
     w, h = FORMATS[aspect]
     fps = fmt.get("fps", 30)

@@ -91,6 +91,8 @@ def main(argv=None):
     a.add_argument("--nguoi-duyet", required=True)
     a.add_argument("--loai", choices=["technical", "commercial"], default="technical")
     a.add_argument("--xac-nhan", action="store_true", help="bắt buộc, để tránh duyệt nhầm")
+    a.add_argument("--da-tu-kiem", action="store_true",
+                   help="duyệt thương mại: xác nhận đã tự xem hình ảnh, nghe giọng nói, kiểm logo/bao bì, chữ và chính tả")
     sub.add_parser("jobs")
     args = ap.parse_args(argv)
     home = data_home()
@@ -140,7 +142,8 @@ def main(argv=None):
         return 0 if all(st == "ok" and _qa_ok(i) for st, i in res.values()) else 1
     if args.cmd == "approve":
         try:
-            jobs.approve(db, args.job, args.nguoi_duyet, args.loai, confirm=args.xac_nhan, home=home)
+            hc = {k: True for k in jobs.HUMAN_CHECKS} if args.da_tu_kiem else None
+            jobs.approve(db, args.job, args.nguoi_duyet, args.loai, confirm=args.xac_nhan, home=home, human_checks=hc)
         except ValueError as e:
             print(f"Không duyệt: {e}")
             return 1

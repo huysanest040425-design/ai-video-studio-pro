@@ -32,9 +32,30 @@ def kind_of(path) -> str:
     return "image" if ext in IMG else "video" if ext in VID else "audio" if ext in AUD else "other"
 
 
+def sniff(path):
+    """Nhận dạng định dạng bằng chữ ký đầu tệp, trước khi giao cho FFmpeg/Pillow."""
+    with open(path, "rb") as f:
+        b = f.read(64)
+    if b[4:8] == b"ftyp":
+        return "video_or_audio"
+    if b[:4] == b"\x1a\x45\xdf\xa3":
+        return "video_or_audio"  # Matroska/WebM
+    if b[:4] == b"RIFF" and b[8:12] in (b"AVI ", b"WAVE"):
+        return "video_or_audio"
+    if b[:3] == b"ID3" or (len(b) > 1 and b[0] == 0xFF and (b[1] & 0xE0) == 0xE0):
+        return "audio"  # MP3/AAC ADTS
+    if b[:4] in (b"fLaC", b"OggS"):
+        return "audio"
+    if b[:8] == b"\x89PNG\r\n\x1a\n" or b[:3] == b"\xff\xd8\xff" or b[:2] == b"BM" or (b[:4] == b"RIFF" and b[8:12] == b"WEBP"):
+        return "image"
+    return None
+
+
 def _inspect(path, kind):
     """Xác minh file đúng loại và đọc kích thước/thời lượng. Không tin phần mở rộng."""
     if kind == "image":
+        if sniff(path) != "image":
+            raise AssetError(f"{Path(path).name}: nội dung không phải ảnh PNG/JPEG/WebP/BMP")
         from PIL import Image
         try:
             with Image.open(path) as im:
@@ -44,6 +65,9 @@ def _inspect(path, kind):
         except Exception as e:
             raise AssetError(f"{Path(path).name} không phải ảnh hợp lệ: {e}")
     if kind in ("video", "audio"):
+        sig = sniff(path)
+        if sig not in ("video_or_audio", "audio") or (kind == "video" and sig == "audio"):
+            raise AssetError(f"{Path(path).name}: nội dung không phải tệp {kind} hợp lệ (chữ ký đầu tệp không khớp)")
         try:
             info = ff.probe(path)
         except ff.FFmpegError as e:
@@ -74,21 +98,33 @@ def import_asset(db, home, src, tags="", rights_status="unknown", holder=None, e
     if src.stat().st_size > MAX_BYTES or src.stat().st_size == 0:
         raise AssetError(f"{src.name}: dung lượng không hợp lệ (0 hoặc > 4 GB)")
     kind = kind_of(src)
-    w, h, dur = _inspect(src, kind)
+    if kind == "other":
+        raise AssetError(f"Định dạng không hỗ trợ: {src.suffix}")
     digest = sha256_file(src)
     row = db.one("SELECT id, stored_path FROM assets WHERE sha256=?", (digest,))
     if row and Path(row["stored_path"]).is_file() and sha256_file(row["stored_path"]) == digest:
         return row["id"], False
-    dest = Path(home) / "assets" / "original" / digest[:2] / (digest + src.suffix.lower())
+    store = (Path(home) / "assets" / "original").resolve()
+    dest = store / digest[:2] / (digest + src.suffix.lower())
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():  # bản lưu cũ hỏng: khôi phục từ nguồn tin cậy vừa kiểm hash
+    # sao vào vùng nhập riêng trong kho rồi mới kiểm tra (tệp tham chiếu cạnh tệp nguồn không đi theo)
+    staging = store / ".nhap"
+    staging.mkdir(exist_ok=True)
+    tmp = staging / (digest + src.suffix.lower())
+    if tmp.exists():
+        tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
+        tmp.unlink()
+    shutil.copyfile(src, tmp)
+    try:
+        if sha256_file(tmp) != digest:
+            raise IOError("Sao chép lỗi: hash không khớp")
+        w, h, dur = _inspect(tmp, kind)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    if dest.exists():  # bản lưu cũ hỏng: thay bằng bản vừa kiểm
         dest.chmod(stat.S_IWRITE | stat.S_IREAD)
         dest.unlink()
-    tmp = dest.with_name(dest.name + ".part")
-    shutil.copy2(src, tmp)
-    if sha256_file(tmp) != digest:
-        tmp.unlink(missing_ok=True)
-        raise IOError("Sao chép lỗi: hash không khớp")
     tmp.replace(dest)
     dest.chmod(stat.S_IREAD)
     if row:

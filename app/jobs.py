@@ -63,8 +63,6 @@ def enqueue(db, home, manifest):
                   (pid, manifest.get("title", pid), manifest.get("pipeline", "demo"), "queued", snap, t, t))
         jid = c.execute("INSERT INTO jobs(project_id,idempotency_key,status,created_at,updated_at,manifest_json,manifest_hash) "
                         "VALUES(?,?,?,?,?,?,?)", (pid, key, "pending", t, t, snap, key)).lastrowid
-        out = (Path(home) / "exports" / f"job{jid:05d}-{key[:8]}").resolve()
-        c.execute("UPDATE jobs SET output_dir=? WHERE id=?", (str(out), jid))
     return jid, True
 
 
@@ -95,7 +93,8 @@ def claim(db, jid):
 
 
 def _guard(c, jid, token):
-    r = c.execute("SELECT 1 FROM jobs WHERE id=? AND worker_id=? AND status='running'", (jid, token)).fetchone()
+    r = c.execute("SELECT 1 FROM jobs WHERE id=? AND worker_id=? AND status='running' AND lease_until>=?",
+                  (jid, token, now())).fetchone()
     if not r:
         raise LostLease(f"job {jid}")
 
@@ -108,27 +107,39 @@ class _Heartbeat(threading.Thread):
         self.stop_ev, self.lost = threading.Event(), threading.Event()
 
     def run(self):
-        db = DB(self.db_path)
+        try:
+            db = DB(self.db_path)
+        except Exception:
+            self.lost.set()
+            return
         try:
             while not self.stop_ev.wait(HB_EVERY):
-                n = db.conn.execute("UPDATE jobs SET lease_until=?, updated_at=? WHERE id=? AND worker_id=? AND status='running'",
-                                    (now() + LEASE_S, now(), self.jid, self.token)).rowcount
+                n = db.conn.execute("UPDATE jobs SET lease_until=?, updated_at=? WHERE id=? AND worker_id=? AND status='running' "
+                                    "AND lease_until>=?", (now() + LEASE_S, now(), self.jid, self.token, now())).rowcount
                 if n != 1:
                     self.lost.set()
                     return
+        except Exception:
+            self.lost.set()  # lỗi CSDL: coi như mất quyền, dừng an toàn
         finally:
             db.close()
 
 
 class _Runner:
-    def __init__(self, db, jid, token, cancel):
+    def __init__(self, db, jid, token, cancel, own_dirs=()):
         self.db, self.jid, self.token, self.cancel = db, jid, token, cancel
+        self.own = [Path(d).resolve() for d in own_dirs]
         self.dirty = False  # một bước đã chạy lại -> các bước sau không dùng lại kết quả cũ
 
-    def step(self, name, fn):
+    def _mine(self, p):
+        p = Path(p).resolve()
+        return any(p.is_relative_to(d) for d in self.own)
+
+    def step(self, name, fn, reuse_any_attempt=False):
         db, jid = self.db, self.jid
         row = db.one("SELECT status, output, output_sha256 FROM job_steps WHERE job_id=? AND step=?", (jid, name))
         if (not self.dirty and row and row["status"] == "succeeded" and row["output"]
+                and (reuse_any_attempt or self._mine(row["output"]))
                 and Path(row["output"]).is_file() and sha256_file(row["output"]) == row["output_sha256"]):
             return row["output"]
         if self.cancel():
@@ -174,25 +185,27 @@ def run_job(db, home, jid, progress=lambda p, msg: None, should_cancel=lambda: F
     hb = _Heartbeat(db.path, jid, token)
     hb.start()
     cancel = lambda: should_cancel() or hb.lost.is_set()
-    log = Path(home) / "logs" / f"job{jid:05d}.log"
+    log = Path(home) / "logs" / f"job{jid:05d}.log"  # đổi sang log riêng của lần chạy khi đã có token
     try:
         job = db.one("SELECT * FROM jobs WHERE id=?", (jid,))
         if not job["manifest_json"]:
             raise ManifestError("Job thiếu bản chụp manifest (CSDL cũ)")
         manifest = json.loads(job["manifest_json"])
-        out = Path(job["output_dir"]).resolve()
         exports = (Path(home) / "exports").resolve()
-        out.relative_to(exports)  # chặn thư mục xuất nằm ngoài kho
-        work = (Path(home) / "cache" / f"job{jid:05d}-a{job['attempt']}").resolve()
+        tag = f"job{jid:05d}-{job['manifest_hash'][:8]}-a{job['attempt']}-{token[-6:]}"
+        out = exports / ".staging" / tag            # mọi tệp xuất của lần chạy này, riêng theo token
+        final = exports / tag                       # thư mục bất biến sau khi công bố
+        work = (Path(home) / "cache" / tag).resolve()
         out.mkdir(parents=True, exist_ok=True)
         work.mkdir(parents=True, exist_ok=True)
+        log = Path(home) / "logs" / f"{tag}.log"
         w, h, fps = resolve_format(manifest)
         scenes = manifest["scenes"]
         n_steps = len(scenes) + 6
         done = [0]
         timeout = max(120, int(total_ms(manifest) / 1000 * 20))
         ctl = render.Ctl(cancel, lambda: None, timeout)
-        R = _Runner(db, jid, token, cancel)
+        R = _Runner(db, jid, token, cancel, own_dirs=(out, work))
 
         def tick(msg):
             done[0] += 1
@@ -204,7 +217,8 @@ def run_job(db, home, jid, progress=lambda p, msg: None, should_cancel=lambda: F
         for s in scenes:
             k = render.scene_key(s, [w, h, fps], db)
             seg = work / f"scene_{s['id']}_{k}.mp4"
-            segs.append(R.step(f"scene:{s['id']}:{k}", lambda s=s, seg=seg: render.render_scene(db, s, w, h, fps, seg, work, log, font_path, ctl)))
+            segs.append(R.step(f"scene:{s['id']}:{k}", lambda s=s, seg=seg: render.render_scene(db, s, w, h, fps, seg, work, log, font_path, ctl),
+                               reuse_any_attempt=True))
             tick(f"Đã dựng cảnh {s['id']}")
         seg_dir = work
         local = []
@@ -248,18 +262,30 @@ def run_job(db, home, jid, progress=lambda p, msg: None, should_cancel=lambda: F
         R.step("package", do_manifest)
         tick("Đã đóng gói")
         rep = json.loads(Path(qa_path).read_text(encoding="utf-8"))
-        pkg = json.dumps(package_hash(out), sort_keys=True)
+        pkg = package_hash(out)
+        if set(pkg) != set(EXPORT_FILES):
+            raise ValueError(f"Gói thiếu tệp: {sorted(set(EXPORT_FILES) - set(pkg))}")
         status = "waiting_review" if rep["technical_pass"] else "failed"
+        # Công bố: đổi tên thư mục riêng của token thành thư mục bất biến, rồi CAS con trỏ trong CSDL.
         with db.tx() as c:
             _guard(c, jid, token)
-            c.execute("UPDATE jobs SET status=?, progress=1, lease_until=NULL, worker_id=NULL, updated_at=?, error=?, "
-                      "package_json=?, rules_hash=?, approvals_json=NULL WHERE id=?",
-                      (status, now(), None if rep["technical_pass"] else "QA kỹ thuật chưa đạt: " + "; ".join(
-                          c2["name"] for c2 in rep["checks"] if c2["status"] == "FAIL"), pkg, rh, jid))
+        os.replace(out, final)
+        try:
+            if package_hash(final) != pkg:
+                raise ValueError("Gói đổi trong lúc công bố")
+            with db.tx() as c:
+                _guard(c, jid, token)
+                c.execute("UPDATE jobs SET status=?, progress=1, lease_until=NULL, worker_id=NULL, updated_at=?, error=?, "
+                          "output_dir=?, package_json=?, rules_hash=?, approvals_json=NULL WHERE id=?",
+                          (status, now(), None if rep["technical_pass"] else "QA kỹ thuật chưa đạt: " + "; ".join(
+                              c2["name"] for c2 in rep["checks"] if c2["status"] == "FAIL"),
+                           str(final), json.dumps(pkg, sort_keys=True), rh, jid))
+        except Exception:
+            shutil.rmtree(final, ignore_errors=True)  # không công bố được: bỏ thư mục của lần chạy này
+            raise
         if rep["technical_pass"]:
-            for d in (Path(home) / "cache").glob(f"job{jid:05d}-a*"):
-                shutil.rmtree(d, ignore_errors=True)
-        return str(out)
+            shutil.rmtree(work, ignore_errors=True)  # chỉ dọn thư mục của chính lần chạy này
+        return str(final)
     except LostLease:
         raise
     except (Cancelled, ff.FFmpegCancelled):
@@ -324,8 +350,28 @@ def _check_package(db, job):
     return out, cur
 
 
-def approve(db, jid, reviewer, kind="technical", confirm=False, home=None):
-    """Duyệt có xác nhận. technical = nội bộ; commercial = đăng/bán, kiểm lại quyền, tài sản, cụm từ tại thời điểm duyệt."""
+HUMAN_CHECKS = ("hinh_anh", "giong_noi", "logo_bao_bi", "chu_va_chinh_ta")
+
+
+def _commercial_state(db, home, manifest, out):
+    """Trạng thái thương mại hiện hành: (danh sách vấn đề, rules_hash). Rỗng nghĩa là đủ điều kiện."""
+    issues = []
+    for i in asset_ids(manifest):
+        try:
+            verify_asset(db, i)
+        except (AssetError, KeyError) as e:
+            issues.append(str(e))
+        st = rights_status(db, i)
+        if st not in OK_COMMERCIAL:
+            issues.append(f"tài sản {i}: quyền '{st}'")
+    hits = qa.scan_claims(qa.content_texts(manifest, Path(out) / "caption.txt"), qa.load_approved_claims(home))
+    issues += [f"{h['label']}: '{h['text']}'" for h in hits]
+    return issues, rules_hash(db, home, manifest)
+
+
+def approve(db, jid, reviewer, kind="technical", confirm=False, home=None, human_checks=None):
+    """Duyệt có xác nhận. technical = nội bộ. commercial = đăng/bán: cần người duyệt tự kiểm hình, giọng, logo/bao bì,
+    chữ; hệ thống kiểm lại quyền, tài sản nguồn, cụm từ ngay lúc duyệt và so lại trong giao dịch trước khi ghi."""
     if not confirm:
         raise ValueError("Cần xác nhận duyệt (confirm=True / --xac-nhan)")
     if not isinstance(reviewer, str) or not reviewer.strip():
@@ -342,37 +388,55 @@ def approve(db, jid, reviewer, kind="technical", confirm=False, home=None):
     if not rep["technical_pass"]:
         raise ValueError("QA kỹ thuật chưa đạt")
     manifest = json.loads(job["manifest_json"])
-    for i in asset_ids(manifest):
-        verify_asset(db, i)
+    rh = rules_hash(db, home, manifest)
     if kind == "commercial":
-        bad = [f"tài sản {i}: quyền '{rights_status(db, i)}'" for i in asset_ids(manifest) if rights_status(db, i) not in OK_COMMERCIAL]
-        hits = qa.scan_claims(qa.content_texts(manifest, out / "caption.txt"), qa.load_approved_claims(home))
-        if bad or hits:
-            raise ValueError("Chưa đủ điều kiện thương mại: " + "; ".join(bad + [f"{h['label']}: '{h['text']}'" for h in hits]))
-    rec = {"kind": kind, "reviewer": reviewer.strip(), "package_sha256": cur, "rules_hash": rules_hash(db, home, manifest),
-           "approved_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        hc = human_checks or {}
+        missing = [k for k in HUMAN_CHECKS if hc.get(k) is not True]
+        if missing:
+            raise ValueError("Người duyệt chưa xác nhận đã tự kiểm: " + ", ".join(missing))
+        issues, rh = _commercial_state(db, home, manifest, out)
+        if issues:
+            raise ValueError("Chưa đủ điều kiện thương mại: " + "; ".join(issues))
+    else:
+        for i in asset_ids(manifest):
+            verify_asset(db, i)
+    rec = {"kind": kind, "reviewer": reviewer.strip(), "package_sha256": cur, "rules_hash": rh,
+           "asset_sha256": {str(i): asset_sha(db, i) for i in asset_ids(manifest)},
+           "human_checks": dict(human_checks or {}), "approved_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     with db.tx() as c:
-        j = c.execute("SELECT approvals_json, package_json FROM jobs WHERE id=?", (jid,)).fetchone()
-        if json.loads(j["package_json"]) != cur:
-            raise ValueError("Gói đổi trong lúc duyệt")
+        j = c.execute("SELECT approvals_json, package_json, status FROM jobs WHERE id=?", (jid,)).fetchone()
+        if j["status"] not in ("waiting_review", "succeeded") or json.loads(j["package_json"]) != package_hash(out):
+            raise ValueError("Gói hoặc trạng thái đổi trong lúc duyệt")
+        if rules_hash(db, home, manifest) != rh:
+            raise ValueError("Quyền hoặc danh sách câu duyệt đổi trong lúc duyệt; duyệt lại")
         apps = json.loads(j["approvals_json"] or "[]") + [rec]
         c.execute("UPDATE jobs SET approvals_json=?, status='succeeded', updated_at=? WHERE id=?", (json.dumps(apps, ensure_ascii=False), now(), jid))
     (out / "approval.json").write_text(json.dumps({"approvals": apps}, ensure_ascii=False, indent=2), encoding="utf-8")
     return rec
 
 
-def verify_approval(db, jid, kind="commercial"):
-    """True nếu CSDL có bản duyệt loại này, gói không đổi và (với thương mại) quyền tài sản vẫn hợp lệ."""
+def verify_approval(db, jid, kind="commercial", home=None):
+    """Kiểm theo kiểu đóng khi nghi ngờ: gói, tài sản nguồn, quy tắc và (thương mại) quyền + cụm từ phải còn nguyên như lúc duyệt."""
+    from .paths import data_home
+    home = home or data_home()
     job = db.one("SELECT * FROM jobs WHERE id=?", (jid,))
-    try:
-        _, cur = _check_package(db, job)
-    except ValueError:
+    if not job or job["status"] != "succeeded":
         return False
-    apps = [a for a in json.loads(job["approvals_json"] or "[]") if a["kind"] == kind and a["package_sha256"] == cur]
+    try:
+        out, cur = _check_package(db, job)
+        manifest = json.loads(job["manifest_json"])
+        for i in asset_ids(manifest):
+            verify_asset(db, i)
+    except (ValueError, AssetError, KeyError):
+        return False
+    rh = rules_hash(db, home, manifest)
+    apps = [a for a in json.loads(job["approvals_json"] or "[]")
+            if a["kind"] == kind and a["package_sha256"] == cur and a["rules_hash"] == rh
+            and a.get("asset_sha256") == {str(i): asset_sha(db, i) for i in asset_ids(manifest)}]
     if not apps:
         return False
     if kind == "commercial":
-        m = json.loads(job["manifest_json"])
-        if any(rights_status(db, i) not in OK_COMMERCIAL for i in asset_ids(m)):
+        issues, _ = _commercial_state(db, home, manifest, out)
+        if issues:
             return False
     return True
