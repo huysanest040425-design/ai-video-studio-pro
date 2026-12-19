@@ -4,9 +4,12 @@ name: windows-g11
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Tag cần thử"
-        default: "v0.1.8"
+      ref:
+        description: "Commit cần thử (mặc định: bản 0.1.8)"
+        default: "1fffbe2fbb7465bc60df422b8e60565508961385"
+      version:
+        description: "Số phiên bản"
+        default: "0.1.8"
   push:
     branches: [ci-windows]
 permissions:
@@ -16,7 +19,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 75
     env:
-      TAG: ${{ github.event.inputs.tag || 'v0.1.8' }}
+      REF: ${{ github.event.inputs.ref || '1fffbe2fbb7465bc60df422b8e60565508961385' }}
+      VER: ${{ github.event.inputs.version || '0.1.8' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,13 +41,13 @@ jobs:
           $base = Join-Path $env:RUNNER_TEMP "Thư mục thử O'Brien có dấu"
           New-Item -ItemType Directory -Force -Path $base | Out-Null
           $zip = Join-Path $env:RUNNER_TEMP "goi.zip"
-          git archive --format=zip --prefix="AI_VIDEO_STUDIO_PRO_$env:TAG/" -o $zip $env:TAG
+          git archive --format=zip --prefix="AI_VIDEO_STUDIO_PRO_v$env:VER/" -o $zip $env:REF
           Expand-Archive -LiteralPath $zip -DestinationPath $base -Force
-          $app = Join-Path $base "AI_VIDEO_STUDIO_PRO_$env:TAG"
+          $app = Join-Path $base "AI_VIDEO_STUDIO_PRO_v$env:VER"
           "APP_DIR=$app" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           # đối chiếu từng tệp với danh sách hash của bản phát hành
           $want = @{}
-          Get-Content -LiteralPath "ci\FILES_SHA256_$($env:TAG.TrimStart('v')).txt" | ForEach-Object {
+          Get-Content -LiteralPath "ci\FILES_SHA256_v$($env:VER).txt" | ForEach-Object {
             $h, $p = $_ -split '\s+', 2; $p = $p.Trim(); if ($p.StartsWith('./')) { $p = $p.Substring(2) }
             $want[$p.Replace('/','\')] = $h }
           $bad = 0
@@ -85,10 +89,10 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "DEFENDER_LOG.txt"), (Join-Path $env:RUNNER_TEMP "HASH_CHECK.txt") -Destination $o -ErrorAction SilentlyContinue
           "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)" | Out-File (Join-Path $o "ENV.txt") -Encoding utf8
           "PowerShell 5.1: $(powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')" | Out-File (Join-Path $o "ENV.txt") -Append -Encoding utf8
-          "Tag: $env:TAG  Commit: $(git rev-list -n1 $env:TAG)" | Out-File (Join-Path $o "ENV.txt") -Append -Encoding utf8
+          "Phiên bản: $env:VER  Commit: $(git rev-parse $env:REF)" | Out-File (Join-Path $o "ENV.txt") -Append -Encoding utf8
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-logs-${{ env.TAG }}
+          name: windows-logs-v${{ env.VER }}
           path: ${{ runner.temp }}/logs
           retention-days: 30
