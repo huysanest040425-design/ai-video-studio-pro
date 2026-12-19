@@ -93,6 +93,16 @@ jobs:
           "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)" | Out-File (Join-Path $o "ENV.txt") -Encoding utf8
           "PowerShell 5.1: $(powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')" | Out-File (Join-Path $o "ENV.txt") -Append -Encoding utf8
           "Phiên bản: $env:VER  Commit: $(git rev-parse $env:REF)" | Out-File (Join-Path $o "ENV.txt") -Append -Encoding utf8
+          foreach ($n in @("SETUP_LOG.txt","DOCTOR_WINDOWS.json","TEST_REPORT.json")) {
+            $f = Join-Path $o $n
+            if (Test-Path -LiteralPath $f) { Write-Host "===== $n ====="; Get-Content -LiteralPath $f -Encoding UTF8 | Write-Host }
+          }
+          $tr = Join-Path $o "TEST_RUN.txt"
+          if (Test-Path -LiteralPath $tr) {
+            Write-Host "===== TEST_RUN.txt (dòng lỗi + 400 dòng cuối) ====="
+            Get-Content -LiteralPath $tr -Encoding UTF8 | Select-String -Pattern "FAILED|ERROR|Error|assert" | Select-Object -First 120 | ForEach-Object { Write-Host $_.Line }
+            Get-Content -LiteralPath $tr -Encoding UTF8 -Tail 400 | Write-Host
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
