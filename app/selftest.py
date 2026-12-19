@@ -12,6 +12,7 @@ class _Count:
     def __init__(self):
         self.c = {"passed": 0, "failed": 0, "skipped": 0, "error": 0}
         self.failed_names = []
+        self.passed_ids = set()
 
     def pytest_runtest_logreport(self, report):
         if report.when == "call" or (report.when == "setup" and report.outcome != "passed"):
@@ -19,6 +20,11 @@ class _Count:
             self.c[key] += 1
             if report.outcome != "passed":
                 self.failed_names.append(report.nodeid)
+            elif report.when == "call":
+                self.passed_ids.add(report.nodeid)
+        if report.when == "teardown" and report.outcome != "passed":
+            self.c["error"] += 1
+            self.failed_names.append(report.nodeid + " (teardown)")
 
 
 def main(out_dir):
@@ -31,7 +37,7 @@ def main(out_dir):
     cnt = _Count()
     t0 = time.time()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        code = pytest.main(["-q", "-p", "no:cacheprovider", str(root / "tests")], plugins=[cnt])
+        code = pytest.main(["-q", "-p", "no:cacheprovider", "--rootdir", str(root), str(root / "tests")], plugins=[cnt])
     (out / "TEST_RUN.txt").write_text(buf.getvalue(), encoding="utf-8")
     try:
         import PySide6
@@ -42,8 +48,13 @@ def main(out_dir):
         ffv = ff.version()
     except Exception as e:
         ffv = f"LỖI: {e}"
-    ok = int(code) == 0 and cnt.c["failed"] == 0 and cnt.c["error"] == 0 and cnt.c["skipped"] == 0 and cnt.c["passed"] > 0
+    exp_file = root / "tests" / "expected_tests.txt"
+    expected = {l.strip() for l in exp_file.read_text(encoding="utf-8").splitlines() if l.strip()} if exp_file.is_file() else set()
+    missing = sorted(e for e in expected if e not in cnt.passed_ids)
+    ok = (int(code) == 0 and cnt.c["failed"] == 0 and cnt.c["error"] == 0 and cnt.c["skipped"] == 0
+          and expected and not missing)
     rep = {"app_version": __version__, "result": "ĐẠT" if ok else "CHƯA ĐẠT", "pytest_exit_code": int(code), **cnt.c,
+           "expected": len(expected), "missing_expected": missing,
            "not_passed": cnt.failed_names, "seconds": round(time.time() - t0, 1),
            "os": f"{platform.system()} {platform.release()} {platform.version()}", "python": sys.version.split()[0],
            "python_bits": 64 if sys.maxsize > 2**32 else 32, "ffmpeg": ffv, "pyside6": qt}

@@ -24,7 +24,7 @@ class ManifestError(ValueError):
 
 
 def safe_id(value, what="id"):
-    if not isinstance(value, str) or not ID_RE.match(value):
+    if not isinstance(value, str) or not ID_RE.fullmatch(value):
         raise ManifestError(f"{what} '{value}' chỉ được gồm chữ không dấu, số, '-' hoặc '_', tối đa 48 ký tự")
     if value.upper().split(".")[0] in WIN_RESERVED:
         raise ManifestError(f"{what} '{value}' trùng tên thiết bị Windows")
@@ -32,7 +32,7 @@ def safe_id(value, what="id"):
 
 
 def color(value):
-    m = COLOR_RE.match(str(value or ""))
+    m = COLOR_RE.fullmatch(value) if isinstance(value, str) else None
     if not m:
         raise ManifestError(f"màu nền '{value}' phải là mã hex 6 ký tự, ví dụ 0x7a0e18")
     return "0x" + m.group(1).lower()
@@ -42,12 +42,14 @@ def resolve_format(m):
     fmt = m.get("format") or {}
     if not isinstance(fmt, dict):
         raise ManifestError("format phải là đối tượng")
+    if set(fmt) - {"aspect", "fps"}:
+        raise ManifestError("format chỉ nhận aspect và fps")
     aspect = fmt.get("aspect", "9:16")
     if aspect not in FORMATS:
         raise ManifestError(f"Tỷ lệ không hỗ trợ: {aspect}")
     w, h = FORMATS[aspect]
     fps = fmt.get("fps", 30)
-    if fps not in FPS_ALLOWED:
+    if type(fps) is not int or fps not in FPS_ALLOWED:
         raise ManifestError("fps phải là 24, 25 hoặc 30")
     return w, h, fps
 
@@ -63,17 +65,21 @@ def validate(m, asset_exists=lambda _id: True):
     extra = set(m) - ALLOWED_TOP
     if extra:
         errs.append(f"khóa không hỗ trợ: {', '.join(sorted(extra))}")
-    if m.get("schema") != 1:
+    if type(m.get("schema")) is not int or m.get("schema") != 1:
         errs.append("schema phải bằng 1")
     try:
         safe_id(m.get("project_id"), "project_id")
     except ManifestError as e:
         errs.append(str(e))
+    if "ai_disclosure" in m and type(m["ai_disclosure"]) is not bool:
+        errs.append("ai_disclosure phải là true/false")
+    if "approved_claims" in m and not isinstance(m["approved_claims"], list):
+        errs.append("approved_claims phải là danh sách (và sẽ bị bỏ qua)")
     for k in ("title", "post_caption", "cta"):
-        if k in m and (not isinstance(m[k], str) or len(m[k]) > MAX_TEXT):
+        if k in m and (not isinstance(m[k], str) or len(m[k]) > MAX_TEXT or any(ord(ch) < 32 and ch not in "\n" for ch in m[k])):
             errs.append(f"{k} phải là chuỗi tối đa {MAX_TEXT} ký tự")
     tags = m.get("hashtags", [])
-    if not isinstance(tags, list) or len(tags) > 10 or not all(isinstance(t, str) and re.fullmatch(r"#?\w{1,40}", t) for t in tags):
+    if not isinstance(tags, list) or len(tags) > 10 or not all(isinstance(t, str) and re.fullmatch(r"#?[^\W_][\w]{0,39}", t) for t in tags):
         errs.append("hashtags tối đa 10, mỗi tag là chữ/số không khoảng trắng")
     try:
         resolve_format(m)
@@ -98,16 +104,17 @@ def validate(m, asset_exists=lambda _id: True):
             safe_id(sid, f"id cảnh #{i}")
         except ManifestError as e:
             errs.append(str(e))
-        if sid in ids:
-            errs.append(f"cảnh {sid} trùng id")
-        ids.add(sid)
+        key = sid.lower() if isinstance(sid, str) else repr(sid)
+        if key in ids:
+            errs.append(f"cảnh {sid} trùng id (không phân biệt hoa thường)")
+        ids.add(key)
         d = s.get("duration_ms")
         if not (isinstance(d, int) and not isinstance(d, bool)) or d < 200 or d > MAX_SCENE_MS:
             errs.append(f"cảnh {sid}: duration_ms phải là số nguyên 200..{MAX_SCENE_MS}")
         else:
             total += d
         cap = s.get("caption", "")
-        if not isinstance(cap, str) or len(cap) > MAX_CAPTION or "\n" in cap.strip():
+        if not isinstance(cap, str) or len(cap) > MAX_CAPTION or any(ord(ch) < 32 for ch in cap):
             errs.append(f"cảnh {sid}: caption là một dòng, tối đa {MAX_CAPTION} ký tự")
         for key in ("visual_asset_id", "voice_asset_id"):
             if s.get(key) is not None and (not _int_id(s[key]) or not asset_exists(s[key])):
@@ -126,7 +133,7 @@ def validate(m, asset_exists=lambda _id: True):
     mv = m.get("music_volume", 0.18)
     if not isinstance(mv, (int, float)) or isinstance(mv, bool) or not 0 <= mv <= 1:
         errs.append("music_volume phải trong khoảng 0..1")
-    if m.get("budget_vnd", 0) != 0:
+    if type(m.get("budget_vnd", 0)) is not int or m.get("budget_vnd", 0) != 0:
         errs.append("budget_vnd khác 0 cần anh Huy duyệt (bản này chỉ chạy offline miễn phí)")
     if errs:
         raise ManifestError("; ".join(errs))

@@ -21,24 +21,28 @@ def _print_progress(jid, p, msg):
     print(f"  [job {jid}] {p * 100:5.1f}%  {msg}", flush=True)
 
 
-def batch_manifests(db, home, csv_path):
-    """CSV: title,aspect,captions (phân cách |),image (tùy chọn),seconds_per_scene."""
+def batch_manifests(db, home, csv_path, errors=None):
+    """CSV: title,aspect,captions (phân cách |),image (tùy chọn),seconds_per_scene. Dòng lỗi được ghi vào errors, không dừng cả lô."""
     out = []
+    errors = errors if errors is not None else []
+    stem = re.sub(r"[^A-Za-z0-9_-]", "", Path(csv_path).stem)[:20] or "csv"
     with open(csv_path, encoding="utf-8-sig", newline="") as f:
         for i, row in enumerate(csv.DictReader(f), 1):
-            caps = [c.strip() for c in (row.get("captions") or "").split("|") if c.strip()]
-            sec = int(float(row.get("seconds_per_scene") or 4) * 1000)
-            img = (row.get("image") or "").strip()
-            vis = None
-            if img:
-                p = Path(img) if Path(img).is_absolute() else Path(csv_path).parent / img
-                vis, _ = import_asset(db, home, p, tags="batch")
-            scenes = [{"id": f"s{k}", "duration_ms": sec, "caption": c, "motion": "zoom_in" if k % 2 else "zoom_out",
-                       **({"visual_asset_id": vis} if vis else {"background": "0x1d2b53"})}
-                      for k, c in enumerate(caps or [row.get("title", "")], 1)]
-            stem = re.sub(r"[^A-Za-z0-9_-]", "", Path(csv_path).stem)[:20] or "csv"
-            out.append({"schema": 1, "project_id": f"batch-{stem}-{i}", "title": row.get("title", ""),
-                        "format": {"aspect": row.get("aspect") or "9:16", "fps": 30}, "scenes": scenes, "budget_vnd": 0})
+            try:
+                caps = [c.strip() for c in (row.get("captions") or "").split("|") if c.strip()]
+                sec = int(float(row.get("seconds_per_scene") or 4) * 1000)
+                img = (row.get("image") or "").strip()
+                vis = None
+                if img:
+                    p = Path(img) if Path(img).is_absolute() else Path(csv_path).parent / img
+                    vis, _ = import_asset(db, home, p, tags="batch")
+                scenes = [{"id": f"s{k}", "duration_ms": sec, "caption": c, "motion": "zoom_in" if k % 2 else "zoom_out",
+                           **({"visual_asset_id": vis} if vis else {"background": "0x1d2b53"})}
+                          for k, c in enumerate(caps or [row.get("title", "")], 1)]
+                out.append({"schema": 1, "project_id": f"batch-{stem}-{i}", "title": row.get("title", ""),
+                            "format": {"aspect": row.get("aspect") or "9:16", "fps": 30}, "scenes": scenes, "budget_vnd": 0})
+            except Exception as e:
+                errors.append(f"dòng {i + 1}: {type(e).__name__}: {e}")
     return out
 
 
@@ -113,8 +117,12 @@ def main(argv=None):
         jid, _ = jobs.enqueue(db, home, m)
         return _run_one(db, home, jid)
     if args.cmd == "batch":
-        bad = 0
-        for m in batch_manifests(db, home, args.csv):
+        errs = []
+        ms = batch_manifests(db, home, args.csv, errs)
+        for e in errs:
+            print(f"Bỏ qua {e}")
+        bad = len(errs)
+        for m in ms:
             try:
                 jobs.enqueue(db, home, m)
             except Exception as e:
@@ -132,7 +140,7 @@ def main(argv=None):
         return 0 if all(st == "ok" and _qa_ok(i) for st, i in res.values()) else 1
     if args.cmd == "approve":
         try:
-            jobs.approve(db, args.job, args.nguoi_duyet, args.loai, confirm=args.xac_nhan)
+            jobs.approve(db, args.job, args.nguoi_duyet, args.loai, confirm=args.xac_nhan, home=home)
         except ValueError as e:
             print(f"Không duyệt: {e}")
             return 1

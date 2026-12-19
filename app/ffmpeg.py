@@ -87,21 +87,50 @@ def run(args, log_path=None, timeout=600, should_cancel=lambda: False, heartbeat
     return err
 
 
-def analyze(args, timeout=600):
-    """Chạy ffmpeg chỉ để đo (blackdetect, ebur128...). Trả stderr; lỗi nếu exit khác 0."""
-    cmd = [ffmpeg_bin(), "-hide_banner", "-nostdin", *map(str, args)]
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **_NOWIN)
-    if p.returncode != 0:
-        raise FFmpegError(f"FFmpeg phân tích lỗi (exit {p.returncode}): {p.stderr[-300:]}")
-    return p.stderr
+SAFE_PROTO = ["-protocol_whitelist", "file"]
+ALLOWED_FORMATS = {
+    "video": {"mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm", "avi"},
+    "audio": {"wav", "mp3", "mov", "mp4", "m4a", "3gp", "3g2", "mj2", "flac", "ogg", "aac", "matroska", "webm"},
+}
 
 
-def probe(path, timeout=60) -> dict:
-    cmd = [ffprobe_bin(), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)]
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **_NOWIN)
-    if p.returncode != 0:
-        raise FFmpegError(f"ffprobe không đọc được {Path(path).name}: {p.stderr[-300:]}")
-    return json.loads(p.stdout)
+def _capture(cmd, timeout, should_cancel=lambda: False):
+    """Chạy lệnh đo/kiểm tra với timeout + hủy; trả (exit, stdout, stderr). Luôn dọn tiến trình."""
+    import tempfile
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        p = subprocess.Popen(cmd, stdout=out, stderr=err, stdin=subprocess.DEVNULL, **_NOWIN)
+        t0 = time.monotonic()
+        try:
+            while p.poll() is None:
+                time.sleep(0.1)
+                if should_cancel():
+                    raise FFmpegCancelled("Đã hủy")
+                if time.monotonic() - t0 > timeout:
+                    raise FFmpegTimeout(f"{Path(cmd[0]).name} quá thời gian {timeout}s")
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait(10)
+        out.seek(0)
+        err.seek(0)
+        return p.returncode, out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")
+
+
+def analyze(args, timeout=600, should_cancel=lambda: False):
+    """Chạy ffmpeg chỉ để đo (blackdetect, ebur128...). Đầu vào chỉ được là tệp cục bộ. Lỗi nếu exit khác 0."""
+    cmd = [ffmpeg_bin(), "-hide_banner", "-nostdin", *SAFE_PROTO, *map(str, args)]
+    code, _, err = _capture(cmd, timeout, should_cancel)
+    if code != 0:
+        raise FFmpegError(f"FFmpeg phân tích lỗi (exit {code}): {err[-300:]}")
+    return err
+
+
+def probe(path, timeout=60, should_cancel=lambda: False) -> dict:
+    cmd = [ffprobe_bin(), "-v", "error", *SAFE_PROTO, "-print_format", "json", "-show_format", "-show_streams", str(path)]
+    code, out, err = _capture(cmd, timeout, should_cancel)
+    if code != 0:
+        raise FFmpegError(f"ffprobe không đọc được {Path(path).name}: {err[-300:]}")
+    return json.loads(out)
 
 
 def version() -> str:

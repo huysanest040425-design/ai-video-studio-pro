@@ -1,11 +1,11 @@
-# AI VIDEO STUDIO PRO · bản 0.1.1 (G1.1)
+# AI VIDEO STUDIO PRO · bản 0.1.2 (G1.1)
 
 Phần mềm dựng video trên Windows, giao diện tiếng Việt, chạy offline, **không cần API, 0 đồng**.
 
 ## Cài và kiểm tra máy (một lần)
 1. Cần **Python 64-bit 3.11/3.12/3.13** (python.org) và **FFmpeg** (ví dụ `winget install Gyan.FFmpeg`). Thiếu thứ gì, bước 2 sẽ báo rõ.
 2. Giải nén, chuột phải **KIEM_TRA_MAY.ps1** → *Run with PowerShell*. Không cần quyền Admin, không đổi chính sách hệ thống, chỉ cài vào thư mục `.venv` bên trong.
-3. Xong sẽ có `docs\DOCTOR_WINDOWS.json`, `docs\TEST_REPORT.json`, `docs\TEST_RUN.txt` và lối tắt **START_STUDIO.bat**.
+3. Xong sẽ có `docs\SETUP_LOG.txt`, `docs\DOCTOR_WINDOWS.json`, `docs\TEST_REPORT.json`, `docs\TEST_RUN.txt`. Lối tắt **START_STUDIO.bat** chỉ được tạo khi kiểm tra máy và toàn bộ kiểm thử đều đạt.
 
 ## Mở phần mềm
 Nhấp đúp **START_STUDIO.bat** (được tạo ở bước 2).

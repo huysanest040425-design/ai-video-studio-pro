@@ -12,6 +12,7 @@ IMG = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VID = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
 AUD = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg"}
 OK_COMMERCIAL = {"owned", "licensed"}
+MAX_BYTES = 4 * 1024**3
 
 
 class AssetError(ValueError):
@@ -47,12 +48,17 @@ def _inspect(path, kind):
             info = ff.probe(path)
         except ff.FFmpegError as e:
             raise AssetError(str(e))
+        fmts = set((info.get("format", {}).get("format_name") or "").split(","))
+        if not fmts & ff.ALLOWED_FORMATS[kind]:
+            raise AssetError(f"{Path(path).name}: định dạng chứa '{','.join(sorted(fmts))}' không được phép")
         want = "video" if kind == "video" else "audio"
         st = [s for s in info.get("streams", []) if s.get("codec_type") == want]
         if not st:
             raise AssetError(f"{Path(path).name} không có luồng {want}")
         dur = info.get("format", {}).get("duration")
-        return st[0].get("width"), st[0].get("height"), int(float(dur) * 1000) if dur else None
+        if not dur or float(dur) <= 0:
+            raise AssetError(f"{Path(path).name}: không đọc được thời lượng")
+        return st[0].get("width"), st[0].get("height"), int(float(dur) * 1000)
     raise AssetError(f"Định dạng không hỗ trợ: {Path(path).suffix}")
 
 
@@ -65,6 +71,8 @@ def import_asset(db, home, src, tags="", rights_status="unknown", holder=None, e
     src = Path(src)
     if not src.is_file():
         raise FileNotFoundError(f"Không thấy file: {src}")
+    if src.stat().st_size > MAX_BYTES or src.stat().st_size == 0:
+        raise AssetError(f"{src.name}: dung lượng không hợp lệ (0 hoặc > 4 GB)")
     kind = kind_of(src)
     w, h, dur = _inspect(src, kind)
     digest = sha256_file(src)
@@ -116,7 +124,13 @@ def verify_asset(db, asset_id) -> Path:
     if not row:
         raise KeyError(f"Không có tài sản {asset_id}")
     p = Path(row["stored_path"])
-    if not p.is_file() or sha256_file(p) != row["sha256"]:
+    from .paths import data_home
+    store = (data_home() / "assets" / "original").resolve()
+    try:
+        p.resolve().relative_to(store)
+    except ValueError:
+        raise AssetError(f"Tài sản {asset_id} nằm ngoài kho")
+    if p.is_symlink() or not p.is_file() or sha256_file(p) != row["sha256"]:
         raise AssetError(f"Tài sản {asset_id} bị mất hoặc bị sửa; nhập lại từ bản gốc")
     return p
 

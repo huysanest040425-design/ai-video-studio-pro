@@ -95,7 +95,8 @@ def test_tampered_asset_detected_and_restored(env, tmp_path):
     verify_asset(db, aid)
 
 
-@pytest.mark.parametrize("bad", ["../thoat", "..\\thoat", "a/b", "CON", "nul", "LPT1", "", "x" * 49, "có-dấu", "a b", "a'b"])
+@pytest.mark.parametrize("bad", ["../thoat", "..\\thoat", "a/b", "CON", "nul", "LPT1", "", "x" * 49, "có-dấu", "a b", "a'b",
+                                 "abc\n", "a\tb", 5, None, ["a"], {"a": 1}, True])
 def test_P0_unsafe_ids_rejected(env, bad):
     db, home = env
     ids = make_demo_assets(db, home)
@@ -109,7 +110,7 @@ def test_P0_unsafe_ids_rejected(env, bad):
         validate(m)
 
 
-@pytest.mark.parametrize("col", ["red", "0x12345", "0x1234567", "black:s=10x10,drawtext", "#zzzzzz", "0x123456'"])
+@pytest.mark.parametrize("col", ["red", "0x12345", "0x1234567", "black:s=10x10,drawtext", "#zzzzzz", "0x123456'", "0x123456\n", 123456])
 def test_P0_background_color_injection_rejected(env, col):
     db, home = env
     ids = make_demo_assets(db, home)
@@ -131,6 +132,12 @@ def test_manifest_validation_misc(env):
         (lambda m: m["format"].update(fps=1000), "fps"),
         (lambda m: m.update(la="x"), "không hỗ trợ"),
         (lambda m: m["scenes"][0].update(duration_ms=True), "duration"),
+        (lambda m: m.update(schema=True), "schema"),
+        (lambda m: m["format"].update(fps=30.0), "fps"),
+        (lambda m: m["format"].update(crf=1), "format"),
+        (lambda m: m["scenes"][1].update(id=m["scenes"][0]["id"].upper()), "trùng"),
+        (lambda m: m["scenes"][0].update(caption="dòng\x07lạ"), "caption"),
+        (lambda m: m.update(budget_vnd=0.0), "budget"),
     ]:
         m = _small(ids, pid="v")
         mutate(m)
@@ -150,7 +157,7 @@ def test_T06_rights_unknown_blocks_commercial_approval(env, tmp_path):
     with pytest.raises(ValueError, match="thương mại"):
         jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
     jobs.approve(db, jid, "Anh Huy", "technical", confirm=True)
-    assert not jobs.verify_approval(out, "commercial") and jobs.verify_approval(out, "technical")
+    assert not jobs.verify_approval(db, jid, "commercial") and jobs.verify_approval(db, jid, "technical")
 
 
 def test_T07_batch_isolates_failure(env, tmp_path):
@@ -189,25 +196,103 @@ def test_P1_enqueue_snapshot_and_dedupe(env):
     assert "Nội dung mới" in Path(out_c, "subtitles.srt").read_text(encoding="utf-8")
 
 
-def test_P1_atomic_claim_two_workers(env):
-    db, home = env
+def _claim_in_process(db_path, jid, q, start_at):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from app.storage import DB
+    from app import jobs as j
+    d = DB(db_path)
+    while time.time() < start_at:
+        time.sleep(0.001)
+    q.put(j.claim(d, jid))
+    d.close()
+
+
+def test_P1_atomic_claim_two_real_processes(env):
+    import multiprocessing as mp
+    db, home = env
     ids = make_demo_assets(db, home)
     jid, _ = jobs.enqueue(db, home, _small(ids, pid="claim"))
-    db2 = DB(db.path)
-    results = []
-    barrier = threading.Barrier(2)
-
-    def go(d, w):
-        barrier.wait()
-        results.append(jobs.claim(d, jid, w))
-    t = [threading.Thread(target=go, args=(db, "w1")), threading.Thread(target=go, args=(db2, "w2"))]
-    [x.start() for x in t]
-    [x.join() for x in t]
-    assert sorted(results) == [False, True]
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    start_at = time.time() + 3
+    ps = [ctx.Process(target=_claim_in_process, args=(db.path, jid, q, start_at)) for _ in range(2)]
+    [p.start() for p in ps]
+    [p.join(60) for p in ps]
+    got = [q.get(timeout=5) for _ in range(2)]
+    assert sum(1 for g in got if g) == 1
     with pytest.raises(jobs.NotClaimed):
-        jobs.run_job(db, home, jid, worker="w3")
-    db2.close()
+        jobs.run_job(db, home, jid)
+
+
+def test_P1_lost_lease_stops_old_worker(env, monkeypatch):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="lease", n=1, ms=20000))
+    monkeypatch.setattr(jobs, "HB_EVERY", 0.5)
+    # sau 1,5 s một tiến trình khác "chiếm" job (giả lập lease hết hạn và được nhận lại)
+    t = threading.Timer(1.5, lambda: db.x("UPDATE jobs SET worker_id='tien-trinh-khac' WHERE id=?", (jid,)))
+    t.start()
+    t0 = time.monotonic()
+    with pytest.raises(jobs.LostLease):
+        jobs.run_job(db, home, jid)
+    assert time.monotonic() - t0 < 10
+    row = db.one("SELECT status, worker_id FROM jobs WHERE id=?", (jid,))
+    assert row["worker_id"] == "tien-trinh-khac" and row["status"] == "running"  # worker cũ không ghi đè
+
+
+def test_P1_heartbeat_extends_lease_during_long_step(env, monkeypatch):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="hb", n=1))
+    monkeypatch.setattr(jobs, "HB_EVERY", 0.3)
+    monkeypatch.setattr(jobs, "LEASE_S", 1)
+    real = render.render_scene
+    seen = []
+
+    def slow(*a, **k):
+        for _ in range(8):
+            time.sleep(0.4)
+            seen.append(db.one("SELECT lease_until FROM jobs WHERE id=?", (jid,))["lease_until"] - time.time())
+        return real(*a, **k)
+    monkeypatch.setattr(render, "render_scene", slow)
+    jobs.run_job(db, home, jid)
+    assert min(seen) > 0  # lease chưa bao giờ hết hạn dù bước kéo dài 3,2 s > LEASE 1 s
+
+
+def test_recover_caps_attempts(env):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="cap", n=1))
+    db.x("UPDATE jobs SET status='running', lease_until=0, attempt=3, worker_id='x' WHERE id=?", (jid,))
+    jobs.recover_stale(db)
+    assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "failed"
+
+
+def test_requeue_failed_job_on_same_content(env):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="lai"))
+    db.x("UPDATE jobs SET status='failed', attempt=3 WHERE id=?", (jid,))
+    jid2, again = jobs.enqueue(db, home, _small(ids, pid="lai"))
+    assert jid2 == jid and again
+    assert db.one("SELECT status, attempt FROM jobs WHERE id=?", (jid,))["status"] == "pending"
+
+
+def test_v1_database_unfinished_jobs_refused_safely(tmp_path):
+    import sqlite3
+    from app.storage import DB
+    p = tmp_path / "cu.sqlite3"
+    c = sqlite3.connect(p)
+    c.executescript("""CREATE TABLE jobs(id INTEGER PRIMARY KEY, project_id TEXT, idempotency_key TEXT UNIQUE, status TEXT NOT NULL,
+        attempt INTEGER NOT NULL DEFAULT 0, progress REAL DEFAULT 0, lease_until REAL, error TEXT, output_dir TEXT, created_at REAL, updated_at REAL);
+        INSERT INTO jobs(id, project_id, idempotency_key, status) VALUES(1,'p','k1','pending'),(2,'p','k2','waiting_review');""")
+    c.commit()
+    c.close()
+    db = DB(p)
+    assert db.one("SELECT status FROM jobs WHERE id=1")["status"] == "failed"
+    assert db.one("SELECT status FROM jobs WHERE id=2")["status"] == "waiting_review"
+    db.close()
 
 
 def test_T08_resume_reuses_checkpoints(env):
@@ -271,6 +356,19 @@ def test_P1_transient_retry_capped_at_3(env, monkeypatch):
     assert row["status"] == "failed" and row["attempt"] == 3 and res[jid][0] == "error"
 
 
+def test_P0_reference_media_rejected_offline(env, tmp_path):
+    db, home = env
+    hls = tmp_path / "tham_chieu.mp4"
+    hls.write_text("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://example.invalid/a.ts\n#EXT-X-ENDLIST\n", encoding="utf-8")
+    ffc = tmp_path / "noi.mp4"
+    ffc.write_text("ffconcat version 1.0\nfile /etc/hostname\n", encoding="utf-8")
+    t0 = time.monotonic()
+    for f in (hls, ffc):
+        with pytest.raises(AssetError):
+            import_asset(db, home, f)
+    assert time.monotonic() - t0 < 30
+
+
 def test_T18_forbidden_claims_detected():
     hits = qa.scan_claims(["Giảm giá 30% chỉ 450.000đ", "Yến giúp tăng đề kháng", "Bồi bổ cơ thể", "Món quà ý nghĩa", "Giá 450k"])
     labels = {h["label"] for h in hits}
@@ -290,6 +388,32 @@ def test_T18_claim_fails_qa_and_manifest_cannot_self_approve(env):
     rep = _qa(out)
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "failed"
     assert any("bỏ qua" in w for w in rep["warnings"])
+
+
+def test_approved_span_does_not_excuse_other_occurrence():
+    ok = "giá 450.000đ áp dụng tết 2027"
+    assert not qa.scan_claims(["Giá 450.000đ áp dụng Tết 2027"], [ok])
+    hits = qa.scan_claims(["Giá 450.000đ áp dụng Tết 2027, sau Tết còn 300.000đ"], [ok])
+    assert len(hits) == 1 and "300" in hits[0]["text"]
+
+
+def test_hashtag_and_final_caption_scanned(env):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    m = _small(ids, pid="tag")
+    m["hashtags"] = ["GiamGia50", "TangDeKhang"]
+    m["post_caption"] = "Món quà tăng đề kháng"
+    jid, _ = jobs.enqueue(db, home, m)
+    rep = _qa(jobs.run_job(db, home, jid))
+    assert not rep["technical_pass"] and not rep["commercial_ok"]
+
+
+def test_long_title_thumbnail_not_truncated(tmp_path):
+    from app.textimg import thumbnail
+    frame = demo_image(tmp_path / "f.png", 1080, 1920, "F")
+    thumbnail(frame, "Quà Tết đoàn viên sum vầy cho cả gia đình năm 2027 thật ý nghĩa", tmp_path / "t.png")
+    with pytest.raises(CaptionTooLong):
+        thumbnail(frame, "rất dài " * 60, tmp_path / "t2.png")
 
 
 def test_approved_claim_with_evidence_passes(env):
@@ -315,9 +439,9 @@ def test_P1_approval_requires_confirm_and_detects_tamper(env):
     with pytest.raises(ValueError):
         jobs.approve(db, jid, "  ", confirm=True)
     jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
-    assert jobs.verify_approval(out, "commercial")
+    assert jobs.verify_approval(db, jid, "commercial")
     (out / "caption.txt").write_text("sửa sau khi duyệt", encoding="utf-8")
-    assert not jobs.verify_approval(out, "commercial")
+    assert not jobs.verify_approval(db, jid, "commercial")
     with pytest.raises(ValueError, match="thay đổi"):
         jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True)
 
@@ -372,6 +496,16 @@ def test_T17_csv_batch_formula_not_executed(env, tmp_path):
         jobs.enqueue(db, home, m)
     res = jobs.run_pending(db, home)
     assert all(s == "ok" for s, _ in res.values())
+
+
+def test_batch_bad_row_does_not_stop_others(env, tmp_path):
+    db, home = env
+    from app.cli import batch_manifests
+    csvp = tmp_path / "lo.csv"
+    csvp.write_text("title,aspect,captions,image,seconds_per_scene\nMột,9:16,Câu một,,1\nHai,9:16,Câu hai,khong_co.png,1\nBa,1:1,Câu ba,,abc\nBốn,4:5,Câu bốn,,1\n", encoding="utf-8")
+    errs = []
+    ms = batch_manifests(db, home, csvp, errs)
+    assert len(ms) == 2 and len(errs) == 2
 
 
 def test_cli_exit_codes(env, tmp_path):

@@ -21,16 +21,18 @@ CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY, project_id TEXT REFERENCES projects(id), idempotency_key TEXT UNIQUE,
   status TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, progress REAL DEFAULT 0,
   lease_until REAL, error TEXT, output_dir TEXT, created_at REAL, updated_at REAL,
-  manifest_json TEXT, manifest_hash TEXT, worker_id TEXT, next_try_at REAL DEFAULT 0);
+  manifest_json TEXT, manifest_hash TEXT, worker_id TEXT, next_try_at REAL DEFAULT 0,
+  package_json TEXT, rules_hash TEXT, approvals_json TEXT);
 CREATE TABLE IF NOT EXISTS job_steps(
   id INTEGER PRIMARY KEY, job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE, step TEXT NOT NULL,
   status TEXT NOT NULL, output TEXT, output_sha256 TEXT, error TEXT, started_at REAL, finished_at REAL,
   UNIQUE(job_id, step));
 """
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 RIGHTS = ("owned", "licensed", "cc_candidate", "public_domain_candidate", "unknown", "expired", "denied")
 MIGRATIONS = [("jobs", "manifest_json", "TEXT"), ("jobs", "manifest_hash", "TEXT"), ("jobs", "worker_id", "TEXT"),
-              ("jobs", "next_try_at", "REAL DEFAULT 0"), ("job_steps", "output_sha256", "TEXT")]
+              ("jobs", "next_try_at", "REAL DEFAULT 0"), ("job_steps", "output_sha256", "TEXT"),
+              ("jobs", "package_json", "TEXT"), ("jobs", "rules_hash", "TEXT"), ("jobs", "approvals_json", "TEXT")]
 
 
 class DB:
@@ -44,7 +46,15 @@ class DB:
             cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        self._backfill_v1()
         self.conn.execute("INSERT OR IGNORE INTO meta VALUES('schema_version', ?)", (SCHEMA_VERSION,))
+
+    def _backfill_v1(self):
+        """CSDL bản 0.1.0: job chưa có bản chụp manifest. Job đã xong giữ nguyên; job dở dang bị đánh dấu failed
+        với hướng dẫn tạo lại, không chạy tiếp bằng dữ liệu không chắc chắn."""
+        self.conn.execute("UPDATE jobs SET status='failed', error='Job từ bản 0.1.0 (thiếu bản chụp manifest): tạo lại từ Studio' "
+                          "WHERE manifest_json IS NULL AND status IN ('pending','running')")
+        self.conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (SCHEMA_VERSION,))
 
     def q(self, sql, args=()):
         return self.conn.execute(sql, args).fetchall()

@@ -123,15 +123,27 @@ def demo_image(path, w, h, label, c1=(122, 14, 24), c2=(232, 186, 96)):
 
 
 def thumbnail(frame_path, title, out_path, font_path=None):
+    """Ảnh bìa: tiêu đề tự thu nhỏ để hiển thị trọn vẹn; quá dài thì báo lỗi, không cắt chữ."""
     img = Image.open(frame_path).convert("RGB")
     w, h = img.size
     scale = 1280 / max(w, h)
     img = img.resize((int(w * scale) // 2 * 2, int(h * scale) // 2 * 2))
     w, h = img.size
     d = ImageDraw.Draw(img, "RGBA")
+    if not title:
+        img.save(out_path)
+        return out_path
+    max_w = int(w * 0.9)
     size = int(min(w, h) * 0.09)
-    font = _font(size, font_path)
-    lines = wrap(title.upper(), font, int(w * 0.9), d)[:3]
+    min_size = max(18, int(min(w, h) * 0.04))
+    while True:
+        font = _font(size, font_path)
+        lines = wrap(title.upper(), font, max_w, d)
+        if len(lines) <= 4 and all(d.textlength(l, font=font) <= max_w for l in lines):
+            break
+        if size <= min_size:
+            raise CaptionTooLong(f"Tiêu đề quá dài cho ảnh bìa ({len(title)} ký tự)")
+        size -= 2
     lh = int(size * 1.2)
     y = h - lh * len(lines) - int(h * 0.06)
     d.rectangle([0, y - size // 3, w, h], fill=(0, 0, 0, 140))

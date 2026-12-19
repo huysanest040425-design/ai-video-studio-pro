@@ -63,8 +63,13 @@ def _mini_render(folder):
         jid, _ = jobs.enqueue(db, h, m)
         out = Path(jobs.run_job(db, h, jid))
         db.close()
+        rep = json.loads((out / "qa_report.json").read_text(encoding="utf-8"))
+        missing = [f for f in jobs.EXPORT_FILES if not (out / f).is_file()]
+        if missing or not rep["technical_pass"]:
+            return False, f"thiếu {missing}; QA: {rep['verdict']}"
         info = ff.probe(out / "video.mp4")
-        return True, f"{info['streams'][0]['width']}x{info['streams'][0]['height']}"
+        v = [s for s in info["streams"] if s["codec_type"] == "video"][0]
+        return True, f"{v['width']}x{v['height']}, đủ 6 tệp, QA đạt"
     finally:
         if _bk is None:
             os.environ.pop("AIVSP_HOME", None)

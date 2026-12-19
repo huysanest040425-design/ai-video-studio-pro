@@ -17,7 +17,8 @@ FORBIDDEN = [
     (r"tăng (cường )?(sức )?đề kháng|bồi bổ|tốt cho sức khỏe|đẹp da|trẻ hóa|sống lâu|bổ phổi|tăng cường sinh lực", "công dụng sức khỏe"),
     (r"cam kết|100\s*%|tốt nhất|số 1|duy nhất|hiệu quả ngay", "cam kết tuyệt đối"),
 ]
-SRT_TIME = re.compile(r"^(\d\d):(\d\d):(\d\d),(\d{3}) --> (\d\d):(\d\d):(\d\d),(\d{3})$")
+SRT_TIME = re.compile(r"(\d\d):([0-5]\d):([0-5]\d),(\d{3}) --> (\d\d):([0-5]\d):([0-5]\d),(\d{3})")
+RULES_VERSION = "qa-rules-2"
 
 
 def _norm(t):
@@ -35,16 +36,32 @@ def load_approved_claims(home):
 
 
 def scan_claims(texts, approved=()):
+    """Bắt cụm từ cấm. Một cụm chỉ được miễn khi nó nằm trọn trong một câu đã duyệt xuất hiện ở đúng vị trí đó."""
     hits = []
     for t in texts:
         low = _norm(t)
+        ok_spans = []
+        for a in approved:
+            start = low.find(a)
+            while a and start != -1:
+                ok_spans.append((start, start + len(a)))
+                start = low.find(a, start + 1)
         for pat, label in FORBIDDEN:
             for mt in re.finditer(pat, low):
-                frag = mt.group(0)
-                if any(a in low and frag in a for a in approved):
+                if any(a0 <= mt.start() and mt.end() <= a1 for a0, a1 in ok_spans):
                     continue
-                hits.append({"label": label, "text": frag, "in": t})
+                hits.append({"label": label, "text": mt.group(0), "in": t})
     return hits
+
+
+def content_texts(manifest, caption_file=None):
+    """Mọi chữ sẽ xuất hiện với người xem: phụ đề, tiêu đề, mô tả, CTA, hashtag và caption.txt thành phẩm."""
+    texts = [s.get("caption", "") for s in manifest["scenes"]]
+    texts += [manifest.get("title", ""), manifest.get("post_caption", ""), manifest.get("cta", "")]
+    texts += [re.sub(r"(?<=[a-zà-ỹ])(?=[A-ZÀ-Ỹ0-9])", " ", t.lstrip("#")) for t in manifest.get("hashtags", [])]
+    if caption_file and Path(caption_file).is_file():
+        texts.append(Path(caption_file).read_text(encoding="utf-8"))
+    return texts
 
 
 def parse_srt(path):
@@ -60,7 +77,7 @@ def parse_srt(path):
             continue
         if lines[0].strip() != str(i):
             errs.append(f"cue {i}: số thứ tự '{lines[0]}' sai")
-        m = SRT_TIME.match(lines[1].strip())
+        m = SRT_TIME.fullmatch(lines[1].strip())
         if not m:
             errs.append(f"cue {i}: mốc thời gian sai định dạng")
             continue
@@ -93,16 +110,24 @@ def check_srt(path, manifest):
     return errs
 
 
-def loudness(video):
-    err = ff.analyze(["-i", str(video), "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"])
-    tail = err[err.rfind("Summary:"):] if "Summary:" in err else err
+class MeasureError(RuntimeError):
+    pass
+
+
+def loudness(video, should_cancel=lambda: False):
+    err = ff.analyze(["-i", str(video), "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"], should_cancel=should_cancel)
+    if "Summary:" not in err:
+        raise MeasureError("Không đọc được kết quả đo độ to")
+    tail = err[err.rfind("Summary:"):]
     i = re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", tail)
     tp = re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", tail)
-    f = lambda m: float("-inf") if not m or m.group(1) == "-inf" else float(m.group(1))
+    if not i or not tp:
+        raise MeasureError("Thiếu chỉ số I hoặc Peak trong kết quả đo")
+    f = lambda m: float("-inf") if m.group(1) == "-inf" else float(m.group(1))
     return f(i), f(tp)
 
 
-def run_qa(db, manifest, video, srt, expect_w, expect_h, fps, home=None):
+def run_qa(db, manifest, video, srt, expect_w, expect_h, fps, home=None, caption_file=None, should_cancel=lambda: False):
     res = {"checks": [], "warnings": [], "needs_human_review": [
         "Nhận diện nhân vật/khuôn mặt", "Giọng nói và khẩu hình", "Logo, bao bì, thông tin sản phẩm",
         "Chính tả tiếng Việt và chữ trong hình", "Tính nguyên bản và quyền sử dụng tư liệu"]}
@@ -110,7 +135,7 @@ def run_qa(db, manifest, video, srt, expect_w, expect_h, fps, home=None):
     def add(name, ok, detail=""):
         res["checks"].append({"name": name, "status": "PASS" if ok else "FAIL", "detail": detail})
 
-    info = ff.probe(video)
+    info = ff.probe(video, should_cancel=should_cancel)
     v = [s for s in info["streams"] if s["codec_type"] == "video"]
     a = [s for s in info["streams"] if s["codec_type"] == "audio"]
     add("Có luồng hình H.264", bool(v) and v[0]["codec_name"] == "h264", v[0]["codec_name"] if v else "không có")
@@ -128,35 +153,35 @@ def run_qa(db, manifest, video, srt, expect_w, expect_h, fps, home=None):
         vd, ad = float(v[0].get("duration", got / 1000)), float(a[0].get("duration", got / 1000))
         add("Lệch hình-tiếng ≤ 100 ms", abs(vd - ad) * 1000 <= 100, f"{abs(vd - ad) * 1000:.0f} ms")
     try:
-        e = ff.analyze(["-v", "error", "-i", str(video), "-f", "null", "-"])
+        e = ff.analyze(["-v", "error", "-i", str(video), "-f", "null", "-"], should_cancel=should_cancel)
         add("Giải mã toàn bộ không lỗi", not e.strip(), e.strip()[:200])
     except ff.FFmpegError as ex:
         add("Giải mã toàn bộ không lỗi", False, str(ex)[:200])
     try:
-        e = ff.analyze(["-i", str(video), "-vf", "blackdetect=d=0.5:pix_th=0.05", "-an", "-f", "null", "-"])
+        e = ff.analyze(["-i", str(video), "-vf", "blackdetect=d=0.5:pix_th=0.05", "-an", "-f", "null", "-"], should_cancel=should_cancel)
         blacks = re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", e)
         add("Không có đoạn đen ≥ 0,5 s", not blacks, "; ".join(f"{s}-{t}s" for s, t in blacks))
     except ff.FFmpegError as ex:
         add("Không có đoạn đen ≥ 0,5 s", False, str(ex)[:200])
     has_sound = manifest.get("music_asset_id") is not None or any(s.get("voice_asset_id") is not None for s in manifest["scenes"])
     try:
-        integ, tp = loudness(video)
+        integ, tp = loudness(video, should_cancel)
         if has_sound:
             add("Độ to −14 LUFS ±2", -16 <= integ <= -12, f"{integ:.1f} LUFS")
             add("Đỉnh thật ≤ −1 dBTP", tp <= -1.0, f"{tp:.1f} dBTP")
         else:
-            add("Video không tiếng: không có tín hiệu lọt", tp == float("-inf") or tp < -60, f"đỉnh {tp} dBTP")
+            add("Video không tiếng: đo được và không có tín hiệu lọt", tp == float("-inf") or tp < -60, f"đỉnh {tp} dBTP")
             res["warnings"].append("Video chưa có giọng đọc hoặc nhạc nền")
-    except ff.FFmpegError as ex:
+    except (ff.FFmpegError, MeasureError) as ex:
         add("Đo độ to (EBU R128)", False, str(ex)[:200])
     srt_errs = check_srt(srt, manifest)
     add("Phụ đề hợp lệ, khớp từng cảnh", not srt_errs, "; ".join(srt_errs[:5]))
-    texts = [s.get("caption", "") for s in manifest["scenes"]] + [manifest.get("title", ""), manifest.get("post_caption", ""), manifest.get("cta", "")]
+    texts = content_texts(manifest, caption_file)
     approved = load_approved_claims(home) if home else []
     if manifest.get("approved_claims"):
         res["warnings"].append("approved_claims trong manifest bị bỏ qua; chỉ dùng danh sách có chứng từ duyệt")
     claims = scan_claims(texts, approved)
-    add("Không có giá/ưu đãi/công dụng chưa duyệt", not claims, "; ".join(f"{c['label']}: '{c['text']}'" for c in claims))
+    add("Không có giá/ưu đãi/công dụng chưa duyệt (phụ đề, tiêu đề, hashtag, caption)", not claims, "; ".join(f"{c['label']}: '{c['text']}'" for c in claims))
     ids = {s.get(k) for s in manifest["scenes"] for k in ("visual_asset_id", "voice_asset_id")} | {manifest.get("music_asset_id")}
     bad = {i: rights_status(db, i) for i in ids if i is not None and rights_status(db, i) not in OK_COMMERCIAL}
     res["commercial_ok"] = not bad and not claims

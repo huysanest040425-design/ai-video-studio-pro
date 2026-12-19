@@ -192,7 +192,10 @@ class Main(QMainWindow):
                 ev.ignore()
                 return
             self.worker.cancel()
-            self.worker.wait(10000)
+            if not self.worker.wait(10000):
+                QMessageBox.warning(self, APP_NAME, "Việc dựng chưa dừng hẳn; thử đóng lại sau vài giây.")
+                ev.ignore()
+                return
         self.db.close()
         ev.accept()
 
