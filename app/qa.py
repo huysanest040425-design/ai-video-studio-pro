@@ -12,13 +12,13 @@ FORBIDDEN = [
     (r"\d[\d\.,]*\s*(đ|₫|vnđ|vnd|nghìn|ngàn|triệu)\b", "giá tiền"),
     (r"\d[\d\.,]*\s*k\b", "giá tiền"),
     (r"\d+\s*%", "phần trăm/ưu đãi"),
-    (r"(giảm giá|voucher|khuyến mãi|sale|freeship|miễn phí vận chuyển|quà tặng kèm)", "ưu đãi"),
+    (r"\b(giảm giá|voucher|khuyến mãi|sale|freeship|miễn phí vận chuyển|quà tặng kèm)\b", "ưu đãi"),
     (r"(chữa|trị)\s*(khỏi|bệnh|dứt)|hỗ trợ điều trị|phòng (ngừa|chống) bệnh|thần dược", "công dụng chữa bệnh"),
     (r"tăng (cường )?(sức )?đề kháng|bồi bổ|tốt cho sức khỏe|đẹp da|trẻ hóa|sống lâu|bổ phổi|tăng cường sinh lực", "công dụng sức khỏe"),
     (r"cam kết|100\s*%|tốt nhất|số 1|duy nhất|hiệu quả ngay", "cam kết tuyệt đối"),
 ]
 SRT_TIME = re.compile(r"(\d\d):([0-5]\d):([0-5]\d),(\d{3}) --> (\d\d):([0-5]\d):([0-5]\d),(\d{3})")
-RULES_VERSION = "qa-rules-3"
+RULES_VERSION = "qa-rules-4"
 
 
 def _norm(t):
@@ -33,14 +33,41 @@ def _unaccent(t):
 FORBIDDEN_PLAIN = [(_unaccent(p), label) for p, label in FORBIDDEN]
 
 
-def load_approved_claims(home):
-    """Câu được anh Huy duyệt: config/approved_claims.json, mỗi mục có text, approved_by, approved_on, evidence."""
+# Cụm cấm viết liền (không dấu, không cách, không phân biệt hoa thường) trong một từ/hashtag: #tangdekhang, GIAMGIA50.
+# Chỉ áp cho từng từ đơn lẻ, vì tiếng Việt viết thường luôn cách âm tiết nên một từ chứa cả cụm gần như chắc là viết liền.
+FORBIDDEN_COMPACT = [
+    (r"\d+(k|d|vnd|dong|nghin|ngan|trieu)(?![a-z])", "giá tiền"),
+    (r"giamgia|khuyenmai|voucher|freeship|mienphivanchuyen|quatangkem|flashsale|bigsale|sieusale|megasale|(^|\d)sale(\d|$)|^sale(tet|soc|lon|off|khung|sap)|giam\d+", "ưu đãi"),
+    (r"chuakhoi|chuabenh|chuadut|trikhoi|tribenh|tridut|hotrodieutri|phongnguabenh|phongchongbenh|thanduoc", "công dụng chữa bệnh"),
+    (r"tang(cuong)?(suc)?dekhang|boibo|totchosuckhoe|depda(?!ng)|trehoa|songlau|bophoi|tangcuongsinhluc", "công dụng sức khỏe"),
+    (r"camket|100phantram|totnhat|(^|[a-z])so1($|[^0-9])|duynhat|hieuquangay", "cam kết tuyệt đối"),
+]
+WORD = re.compile(r"#?[0-9a-z_]+")
+
+
+def parse_approved_claims(raw: bytes):
+    """Câu được anh Huy duyệt: mỗi mục có text, approved_by, approved_on, evidence. Tệp hỏng -> từ chối (ValueError)."""
+    try:
+        items = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise ValueError(f"approved_claims.json không đọc được: {e}")
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise ValueError("approved_claims.json phải là danh sách các mục")
+    return [_norm(i["text"]) for i in items
+            if all(isinstance(i.get(k), str) and i.get(k).strip() for k in ("text", "approved_by", "approved_on", "evidence"))]
+
+
+def claims_snapshot(home):
+    """Đọc tệp câu duyệt MỘT lần: (bytes, danh sách). Hash quy tắc và lần quét dùng đúng cùng dữ liệu này."""
     p = Path(home) / "config" / "approved_claims.json"
     if not p.is_file():
-        return []
-    items = json.loads(p.read_text(encoding="utf-8"))
-    return [_norm(i["text"]) for i in items
-            if all(i.get(k) for k in ("text", "approved_by", "approved_on", "evidence"))]
+        return b"-", []
+    raw = p.read_bytes()
+    return raw, parse_approved_claims(raw)
+
+
+def load_approved_claims(home):
+    return claims_snapshot(home)[1]
 
 
 def scan_claims(texts, approved=()):
@@ -56,14 +83,29 @@ def scan_claims(texts, approved=()):
                 while a and start != -1:
                     ok_spans.append((start, start + len(a)))
                     start = variant.find(a, start + 1)
+            found = []
             for pat, label in rules:
                 for mt in re.finditer(pat, variant):
                     if any(a0 <= mt.start() and mt.end() <= a1 for a0, a1 in ok_spans):
                         continue
+                    found.append((mt.start(), mt.end()))
                     key = (t, label, mt.start())
                     if key not in seen:
                         seen.add(key)
                         hits.append({"label": label, "text": mt.group(0), "in": t})
+            if rules is FORBIDDEN_PLAIN:  # từ/hashtag viết liền
+                for w in WORD.finditer(variant):
+                    if any(a0 <= w.start() and w.end() <= a1 for a0, a1 in ok_spans):
+                        continue
+                    if any(f0 < w.end() and w.start() < f1 for f0, f1 in found):
+                        continue  # đã báo bởi luật cụm từ thường
+                    compact = w.group(0).lstrip("#").replace("_", "")
+                    for pat, label in FORBIDDEN_COMPACT:
+                        if re.search(pat, compact):
+                            key = (t, label, w.start())
+                            if key not in seen:
+                                seen.add(key)
+                                hits.append({"label": label, "text": w.group(0), "in": t})
     return hits
 
 
@@ -152,7 +194,8 @@ def loudness(video, should_cancel=lambda: False):
     return f(i), f(tp)
 
 
-def run_qa(db, manifest, video, srt, expect_w, expect_h, fps, home=None, caption_file=None, should_cancel=lambda: False):
+def run_qa(db, manifest, video, srt, expect_w, expect_h, fps, home=None, caption_file=None, should_cancel=lambda: False,
+           approved=None):
     res = {"checks": [], "warnings": [], "needs_human_review": [
         "Nhận diện nhân vật/khuôn mặt", "Giọng nói và khẩu hình", "Logo, bao bì, thông tin sản phẩm",
         "Chính tả tiếng Việt và chữ trong hình", "Tính nguyên bản và quyền sử dụng tư liệu"]}
@@ -202,7 +245,8 @@ def run_qa(db, manifest, video, srt, expect_w, expect_h, fps, home=None, caption
     srt_errs = check_srt(srt, manifest)
     add("Phụ đề hợp lệ, khớp từng cảnh", not srt_errs, "; ".join(srt_errs[:5]))
     texts = content_texts(manifest, caption_file)
-    approved = load_approved_claims(home) if home else []
+    if approved is None:
+        approved = load_approved_claims(home) if home else []
     if manifest.get("approved_claims"):
         res["warnings"].append("approved_claims trong manifest bị bỏ qua; chỉ dùng danh sách có chứng từ duyệt")
     claims = scan_claims(texts, approved)

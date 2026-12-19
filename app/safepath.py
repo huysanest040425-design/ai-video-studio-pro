@@ -1,0 +1,87 @@
+"""Đường dẫn an toàn trong thư mục dữ liệu: mọi thành phần dưới gốc phải là thư mục thật, không phải symlink,
+junction hay reparse point (Windows). Kiểm trước khi ghi và kiểm lại ngay trước khi công bố."""
+import os
+import stat
+from pathlib import Path
+
+_REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+class UnsafePath(ValueError):
+    pass
+
+
+def is_link(p) -> bool:
+    """True nếu p là symlink, junction hoặc reparse point. Không đi theo liên kết."""
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if getattr(st, "st_file_attributes", 0) & _REPARSE:
+        return True
+    try:
+        return Path(p).is_junction()  # Python 3.12+
+    except (AttributeError, OSError):
+        return False
+
+
+def _segments(parts):
+    segs = []
+    for part in parts:
+        for seg in Path(part).parts:
+            if seg in ("", ".", "..") or "/" in seg or "\\" in seg or ":" in seg:
+                raise UnsafePath(f"Thành phần đường dẫn không hợp lệ: {seg!r}")
+            segs.append(seg)
+    return segs
+
+
+def base_of(home) -> Path:
+    """Gốc dữ liệu thật (anh chọn ở đâu thì dùng đó); chỉ các thư mục bên dưới mới bị kiểm liên kết."""
+    b = Path(os.path.realpath(home))
+    b.mkdir(parents=True, exist_ok=True)
+    return b
+
+
+def safe_dir(base, *parts, create=True) -> Path:
+    """Trả base/parts sau khi bảo đảm từng thành phần là thư mục thật nằm dưới base."""
+    base = Path(os.path.realpath(base))
+    segs = _segments(parts)
+    cur = base
+    for seg in segs:
+        cur = cur / seg
+        if is_link(cur):
+            raise UnsafePath(f"Thư mục dữ liệu có liên kết lạ (symlink/junction): {cur}")
+        if not os.path.lexists(cur):
+            if not create:
+                raise UnsafePath(f"Thiếu thư mục: {cur}")
+            try:
+                os.mkdir(cur)
+            except FileExistsError:
+                pass
+            if is_link(cur):
+                raise UnsafePath(f"Thư mục dữ liệu có liên kết lạ (symlink/junction): {cur}")
+        if not stat.S_ISDIR(os.lstat(cur).st_mode):
+            raise UnsafePath(f"Không phải thư mục: {cur}")
+    if os.path.normcase(os.path.realpath(cur)) != os.path.normcase(str(base.joinpath(*segs))):
+        raise UnsafePath(f"Thư mục trỏ ra ngoài vùng dữ liệu: {cur}")
+    return cur
+
+
+def check_file_inside(base, path) -> Path:
+    """Tệp phải là tệp thường, nằm dưới base, không thành phần nào là liên kết."""
+    base = Path(os.path.realpath(base))
+    p = Path(path)
+    try:
+        rel = p.relative_to(base) if p.is_absolute() else p
+    except ValueError:
+        raise UnsafePath(f"Tệp nằm ngoài vùng dữ liệu: {p}")
+    segs = _segments([rel])
+    if not segs:
+        raise UnsafePath(f"Tệp không hợp lệ: {p}")
+    safe_dir(base, *segs[:-1], create=False)
+    f = base.joinpath(*segs)
+    if is_link(f) or not os.path.lexists(f) or not stat.S_ISREG(os.lstat(f).st_mode):
+        raise UnsafePath(f"Tệp bị thay bằng liên kết hoặc không còn: {f}")
+    return f

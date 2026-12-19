@@ -1,7 +1,7 @@
-# TEST_REPORT · bản 0.1.3
+# TEST_REPORT · bản 0.1.4
 
 Nhật ký thô của lần chạy từ đúng tệp ZIP phát hành nằm cùng thư mục kết quả trên AI-HUB (TEST_RUN_LINUX.txt, TEST_REPORT_LINUX.json, DOCTOR_LINUX.json, kèm hash ZIP).
-Danh sách 74 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
+Danh sách 94 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
 
 **Windows 10/11: CHƯA CHẠY** (chưa có máy Windows kết nối; KIEM_TRA_MAY.ps1 chưa được chạy ở đâu).
 
@@ -17,3 +17,9 @@ Nhóm bài mới ở 0.1.3:
 - P1-01: A mất lease giữa bước dựng, B nhận lại, dựng và công bố; A chạy tiếp bị chặn (LostLease), gói và CSDL của B không đổi một byte. Lỗi CSDL ở nhịp tim → coi như mất quyền.
 - P1-02: duyệt thương mại bắt buộc người duyệt xác nhận đã tự kiểm hình, giọng, logo/bao bì, chữ; bản duyệt mất hiệu lực khi gỡ câu đã duyệt, quyền hết hạn, tài sản nguồn bị sửa.
 - P1-03: format/aspect/scenes/hashtags sai kiểu → ManifestError; hashtag đứng riêng (TangDeKhang, tang_de_khang, GiảmGiá50, BồiBổ, Freeship) đều bị bắt; quét cả bản bỏ dấu.
+
+Nhóm bài mới ở 0.1.4 (16 bài trong số này báo lỗi khi chạy trên mã 0.1.3):
+- P0-01: thư mục hash, vùng nhập .nhap, thư mục kho gốc hoặc tệp đích trong kho bị thay bằng symlink trỏ ra ngoài → nhập bị từ chối, không ghi/đọc gì ngoài kho, tệp mồi giữ nguyên; verify_asset từ chối khi một thành phần đường dẫn là liên kết; thư mục exports/.staging là liên kết → job dừng, không ghi ra ngoài; reparse point/junction của Windows được coi là liên kết (giả lập thuộc tính tệp). Tệp tạm trong vùng nhập tạo bằng tên độc quyền (O_EXCL).
+- P1-01: lease hết ngay trước nhánh xử lý lỗi hoặc nhánh hủy → worker cũ ném LostLease, không đổi trạng thái job; recover_stale nhận lại được. A dừng đúng lúc chuẩn âm thanh (finalize) hoặc lúc QA, B nhận lại và công bố, A chạy tiếp → bị chặn, CSDL và gói của B không đổi. Mọi ghi của worker (tiến độ, hủy, lỗi, bước) đi qua cùng một điều kiện token + trạng thái + lease.
+- P1-02: đổi chủ sở hữu hoặc chứng từ khi trạng thái quyền giữ nguyên → bản duyệt thương mại và kỹ thuật mất hiệu lực; xóa chứng từ trong CSDL → mất hiệu lực và không duyệt lại được; tệp câu duyệt hỏng → verify trả False, approve từ chối; bản duyệt lưu đủ bản chụp quyền + 4 mục tự kiểm. Kiểm tra và ghi bản duyệt nằm trong cùng một giao dịch ghi độc quyền; tệp câu duyệt chỉ đọc một lần cho cả hash và lần quét.
+- P1-03: từ/hashtag viết liền không dấu, không phân biệt hoa thường (tangdekhang, TANGDEKHANG, giamgia50, boibo, camket100, 50k, sale50) bị bắt, cả trong caption.txt cuối; từ trung tính (depdang, quatet, salerno, wholesale…) không bị bắt nhầm.

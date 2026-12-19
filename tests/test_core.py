@@ -480,7 +480,8 @@ def test_hashtag_and_final_caption_scanned(env):
     assert not rep["technical_pass"] and not rep["commercial_ok"]
 
 
-@pytest.mark.parametrize("tag", ["TangDeKhang", "tang_de_khang", "GiảmGiá50", "BồiBổ", "Freeship"])
+@pytest.mark.parametrize("tag", ["TangDeKhang", "tang_de_khang", "GiảmGiá50", "BồiBổ", "Freeship",
+                                 "tangdekhang", "TANGDEKHANG", "giamgia50"])
 def test_hashtag_alone_is_caught(env, tag):
     db, home = env
     ids = make_demo_assets(db, home)
@@ -658,3 +659,216 @@ def test_voice_track_and_loudness(env, tmp_path):
     jid, _ = jobs.enqueue(db, home, m)
     rep = _qa(jobs.run_job(db, home, jid))
     assert rep["technical_pass"], rep["checks"]
+
+
+
+# ---------------- Bản 0.1.4: các điểm chặn trong phản biện V4 ----------------
+
+def _outside_snapshot(d):
+    return sorted(str(x.relative_to(d)) for x in Path(d).rglob("*"))
+
+
+@pytest.mark.parametrize("where", ["thu_muc_hash", "vung_nhap", "kho_goc", "tep_dich"])
+def test_P0_import_refuses_links_in_store(env, tmp_path, where):
+    """Thành phần trong kho bị thay bằng symlink trỏ ra ngoài: từ chối, không ghi/đọc gì ngoài kho."""
+    import hashlib
+    import shutil as sh
+    db, home = env
+    src = demo_image(tmp_path / "nguon.png", 64, 64, "A")
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
+    outside = tmp_path / "ngoai_kho"
+    outside.mkdir()
+    bait = outside / "khong_duoc_dung.png"
+    bait.write_bytes(b"giu nguyen")
+    store = home / "assets" / "original"
+    if where == "thu_muc_hash":
+        (store / digest[:2]).symlink_to(outside, target_is_directory=True)
+    elif where == "vung_nhap":
+        (store / ".nhap").symlink_to(outside, target_is_directory=True)
+    elif where == "kho_goc":
+        sh.rmtree(store)
+        store.symlink_to(outside, target_is_directory=True)
+    else:
+        (store / digest[:2]).mkdir()
+        (store / digest[:2] / (digest + ".png")).symlink_to(bait)
+    before = _outside_snapshot(outside)
+    with pytest.raises(AssetError, match="liên kết"):
+        import_asset(db, home, src)
+    assert _outside_snapshot(outside) == before
+    assert bait.read_bytes() == b"giu nguyen"
+    assert db.one("SELECT COUNT(*) n FROM assets")["n"] == 0
+
+
+def test_P0_verify_asset_rejects_link_component(env, tmp_path):
+    import shutil as sh
+    db, home = env
+    aid, _ = import_asset(db, home, demo_image(tmp_path / "b.png", 64, 64, "B"))
+    stored = Path(db.one("SELECT stored_path FROM assets WHERE id=?", (aid,))["stored_path"])
+    outside = tmp_path / "ngoai"
+    sh.move(str(stored.parent), str(outside))
+    stored.parent.symlink_to(outside, target_is_directory=True)  # nội dung y hệt nhưng nằm ngoài kho
+    with pytest.raises(AssetError, match="liên kết"):
+        verify_asset(db, aid)
+
+
+def test_P0_export_staging_link_refused(env, tmp_path):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="lienket", n=1))
+    outside = tmp_path / "ngoai_xuat"
+    outside.mkdir()
+    (home / "exports" / ".staging").symlink_to(outside, target_is_directory=True)
+    from app.safepath import UnsafePath
+    with pytest.raises(UnsafePath):
+        jobs.run_job(db, home, jid)
+    assert list(outside.iterdir()) == []
+    assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "failed"
+
+
+def test_P0_windows_reparse_point_counts_as_link(monkeypatch, tmp_path):
+    """Windows: junction/reparse point không phải symlink theo POSIX nhưng phải bị coi là liên kết."""
+    import stat as st_mod
+    from app import safepath
+
+    class FakeStat:
+        st_mode = st_mod.S_IFDIR | 0o755
+        st_file_attributes = 0x400
+    monkeypatch.setattr(safepath.os, "lstat", lambda p: FakeStat())
+    assert safepath.is_link(tmp_path)
+
+
+def _expire_now(db_path, jid):
+    from app.storage import DB
+    d = DB(db_path)
+    d.x("UPDATE jobs SET lease_until=0 WHERE id=?", (jid,))
+    d.close()
+
+
+def test_P1_lease_expired_before_error_handler_keeps_state(env, monkeypatch):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="hethan-loi", n=1))
+    monkeypatch.setattr(jobs, "HB_EVERY", 3600)
+
+    def boom(*a, **k):
+        _expire_now(db.path, jid)
+        raise ValueError("lỗi giả lập sau khi mất lease")
+    monkeypatch.setattr(render, "render_scene", boom)
+    with pytest.raises(jobs.LostLease):
+        jobs.run_job(db, home, jid)
+    row = db.one("SELECT status, worker_id FROM jobs WHERE id=?", (jid,))
+    assert row["status"] == "running" and row["worker_id"]  # worker mất quyền không được đổi trạng thái
+    assert jobs.recover_stale(db) == 1
+    assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "pending"
+
+
+def test_P1_lease_expired_before_cancel_keeps_state(env, monkeypatch):
+    db, home = env
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="hethan-huy", n=1))
+    monkeypatch.setattr(jobs, "HB_EVERY", 3600)
+
+    def cancel_after_expiry():
+        _expire_now(db.path, jid)
+        return True
+    with pytest.raises(jobs.LostLease):
+        jobs.run_job(db, home, jid, should_cancel=cancel_after_expiry)
+    assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "running"
+    assert jobs.recover_stale(db) == 1
+
+
+@pytest.mark.parametrize("stage", ["finalize", "qa"])
+def test_P1_old_worker_paused_late_cannot_touch_new_package(env, monkeypatch, stage):
+    """A dừng đúng lúc chuẩn âm thanh/QA, mất lease; B nhận lại, dựng, công bố; A chạy tiếp: bị chặn, không đổi DB/gói B."""
+    db, home = env
+    from app.storage import DB
+    ids = make_demo_assets(db, home)
+    jid, _ = jobs.enqueue(db, home, _small(ids, pid="cham-" + stage, n=1))
+    monkeypatch.setattr(jobs, "HB_EVERY", 3600)
+    gate, paused = threading.Event(), threading.Event()
+    mod, name = (render, "finalize") if stage == "finalize" else (qa, "run_qa")
+    real = getattr(mod, name)
+    first = {"done": False}
+
+    def maybe_pause(*a, **k):
+        if not first["done"]:
+            first["done"] = True
+            paused.set()
+            gate.wait(120)
+        return real(*a, **k)
+    monkeypatch.setattr(mod, name, maybe_pause)
+    res = {}
+    dba = DB(db.path)
+
+    def run_a():
+        try:
+            res["a"] = jobs.run_job(dba, home, jid)
+        except Exception as e:
+            res["a"] = e
+    ta = threading.Thread(target=run_a)
+    ta.start()
+    assert paused.wait(120)
+    db.x("UPDATE jobs SET lease_until=0 WHERE id=?", (jid,))
+    jobs.recover_stale(db)
+    db.x("UPDATE jobs SET next_try_at=0 WHERE id=?", (jid,))
+    out_b = Path(jobs.run_job(db, home, jid))
+    snap = {f: sha256_file(out_b / f) for f in jobs.EXPORT_FILES}
+    cols = "status, output_dir, package_json, worker_id, lease_until, progress, error, rules_hash"
+    row_b = dict(db.one(f"SELECT {cols} FROM jobs WHERE id=?", (jid,)))
+    gate.set()
+    ta.join(180)
+    dba.close()
+    assert isinstance(res["a"], jobs.LostLease), res["a"]
+    assert {f: sha256_file(out_b / f) for f in jobs.EXPORT_FILES} == snap
+    assert dict(db.one(f"SELECT {cols} FROM jobs WHERE id=?", (jid,))) == row_b
+    assert row_b["status"] == "waiting_review"
+
+
+@pytest.mark.parametrize("field", ["holder", "evidence"])
+def test_P1_approval_invalid_after_holder_or_evidence_change(env, tmp_path, field):
+    db, home = env
+    jid, aid, _ = _approved_job(db, home, tmp_path)
+    kw = {"holder": "Sanest", "evidence": "hop-dong.pdf"}
+    kw[field] = "giá trị khác"
+    set_rights(db, aid, "owned", **kw)  # trạng thái vẫn 'owned'
+    assert not jobs.verify_approval(db, jid, "commercial")
+    assert not jobs.verify_approval(db, jid, "technical")
+
+
+def test_P1_approval_invalid_when_evidence_missing(env, tmp_path):
+    db, home = env
+    jid, aid, _ = _approved_job(db, home, tmp_path)
+    db.x("UPDATE rights SET evidence_path=NULL WHERE id=(SELECT rights_id FROM assets WHERE id=?)", (aid,))
+    assert not jobs.verify_approval(db, jid, "commercial")
+    with pytest.raises(ValueError, match="chứng từ"):
+        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
+
+
+def test_P1_approval_fails_closed_on_corrupt_claims_file(env, tmp_path):
+    db, home = env
+    jid, _, _ = _approved_job(db, home, tmp_path)
+    (home / "config" / "approved_claims.json").write_text("{hỏng", encoding="utf-8")
+    assert not jobs.verify_approval(db, jid, "commercial")
+    with pytest.raises(ValueError):
+        jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
+
+
+def test_P1_approval_record_anchors_full_rights_snapshot(env, tmp_path):
+    db, home = env
+    jid, aid, _ = _approved_job(db, home, tmp_path)
+    rec = json.loads(db.one("SELECT approvals_json FROM jobs WHERE id=?", (jid,))["approvals_json"])[-1]
+    assert rec["rights"][str(aid)]["holder"] == "Sanest" and rec["rights"][str(aid)]["evidence_path"] == "hop-dong.pdf"
+    assert all(rec["human_checks"][k] is True for k in jobs.HUMAN_CHECKS)
+
+
+def test_compact_words_and_tags_scanned(tmp_path):
+    bad = ["tangdekhang", "TANGDEKHANG", "giamgia50", "#boibo", "camket100", "#tangcuongdekhang", "50k", "#sale50"]
+    good = ["depdang", "quatet", "sanest", "tet2027", "hanoi", "giadinh", "salerno", "wholesale", "Tết đoàn viên"]
+    for w in bad:
+        assert qa.scan_claims([w]), w
+    for w in good:
+        assert not qa.scan_claims([w]), w
+    cap = tmp_path / "caption.txt"
+    cap.write_text("Quà Tết đoàn viên\n#quatet #tangdekhang", encoding="utf-8")
+    m = {"scenes": [{"caption": "Chúc mừng năm mới"}], "title": "Quà Tết"}
+    assert qa.scan_claims(qa.content_texts(m, cap))

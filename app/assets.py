@@ -1,12 +1,15 @@
 """Kho tài sản: nhập file, kiểm tra đúng là media, băm SHA256, lưu bản gốc, chống trùng, kiểm tra toàn vẹn."""
 import hashlib
 import mimetypes
+import os
 import shutil
 import stat
+import tempfile
 from pathlib import Path
 
 from . import ffmpeg as ff
 from .storage import now, RIGHTS
+from .safepath import base_of, safe_dir, check_file_inside, is_link, UnsafePath
 
 IMG = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VID = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
@@ -101,32 +104,50 @@ def import_asset(db, home, src, tags="", rights_status="unknown", holder=None, e
     if kind == "other":
         raise AssetError(f"Định dạng không hỗ trợ: {src.suffix}")
     digest = sha256_file(src)
-    row = db.one("SELECT id, stored_path FROM assets WHERE sha256=?", (digest,))
-    if row and Path(row["stored_path"]).is_file() and sha256_file(row["stored_path"]) == digest:
-        return row["id"], False
-    store = (Path(home) / "assets" / "original").resolve()
-    dest = store / digest[:2] / (digest + src.suffix.lower())
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    # sao vào vùng nhập riêng trong kho rồi mới kiểm tra (tệp tham chiếu cạnh tệp nguồn không đi theo)
-    staging = store / ".nhap"
-    staging.mkdir(exist_ok=True)
-    tmp = staging / (digest + src.suffix.lower())
-    if tmp.exists():
-        tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
-        tmp.unlink()
-    shutil.copyfile(src, tmp)
+    base = base_of(home)
     try:
+        store = safe_dir(base, "assets", "original")
+    except UnsafePath as e:
+        raise AssetError(str(e))
+    row = db.one("SELECT id, stored_path FROM assets WHERE sha256=?", (digest,))
+    if row:
+        try:
+            if sha256_file(check_file_inside(store, row["stored_path"])) == digest:
+                return row["id"], False
+        except (UnsafePath, OSError):
+            pass  # bản lưu mất/hỏng/bị thay bằng liên kết: nhập lại bên dưới
+    try:
+        staging = safe_dir(store, ".nhap")      # vùng nhập riêng: tệp tham chiếu cạnh tệp nguồn không đi theo
+        safe_dir(store, digest[:2])
+    except UnsafePath as e:
+        raise AssetError(str(e))
+    dest = store / digest[:2] / (digest + src.suffix.lower())
+    # tên tạm độc quyền (O_EXCL): không ghi đè, không đi theo liên kết có sẵn
+    fd, tmp_name = tempfile.mkstemp(prefix=digest[:16] + "-", suffix=src.suffix.lower(), dir=staging)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+            shutil.copyfileobj(inp, out, 1 << 20)
         if sha256_file(tmp) != digest:
             raise IOError("Sao chép lỗi: hash không khớp")
         w, h, dur = _inspect(tmp, kind)
+        # kiểm lại ngay trước khi đưa vào kho
+        safe_dir(base, "assets", "original", digest[:2], create=False)
+        if is_link(dest):
+            raise AssetError(f"Kho có liên kết lạ tại {dest.name}; không ghi")
+        if os.path.lexists(dest):  # bản lưu cũ hỏng: thay bằng bản vừa kiểm
+            os.chmod(dest, stat.S_IWRITE | stat.S_IREAD)
+        os.replace(tmp, dest)
+        check_file_inside(store, dest)
+        if sha256_file(dest) != digest:
+            raise AssetError("Bản lưu trong kho không khớp hash sau khi ghi")
+        os.chmod(dest, stat.S_IREAD)
+    except UnsafePath as e:
+        tmp.unlink(missing_ok=True)
+        raise AssetError(str(e))
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
-    if dest.exists():  # bản lưu cũ hỏng: thay bằng bản vừa kiểm
-        dest.chmod(stat.S_IWRITE | stat.S_IREAD)
-        dest.unlink()
-    tmp.replace(dest)
-    dest.chmod(stat.S_IREAD)
     if row:
         db.x("UPDATE assets SET stored_path=? WHERE id=?", (str(dest), row["id"]))
         return row["id"], False
@@ -159,14 +180,13 @@ def verify_asset(db, asset_id) -> Path:
     row = db.one("SELECT stored_path, sha256 FROM assets WHERE id=?", (asset_id,))
     if not row:
         raise KeyError(f"Không có tài sản {asset_id}")
-    p = Path(row["stored_path"])
     from .paths import data_home
-    store = (data_home() / "assets" / "original").resolve()
     try:
-        p.resolve().relative_to(store)
-    except ValueError:
-        raise AssetError(f"Tài sản {asset_id} nằm ngoài kho")
-    if p.is_symlink() or not p.is_file() or sha256_file(p) != row["sha256"]:
+        store = safe_dir(base_of(data_home()), "assets", "original", create=False)
+        p = check_file_inside(store, row["stored_path"])
+    except UnsafePath as e:
+        raise AssetError(f"Tài sản {asset_id}: {e}")
+    if sha256_file(p) != row["sha256"]:
         raise AssetError(f"Tài sản {asset_id} bị mất hoặc bị sửa; nhập lại từ bản gốc")
     return p
 
@@ -178,3 +198,23 @@ def asset_sha(db, asset_id) -> str:
 def rights_status(db, asset_id) -> str:
     row = db.one("SELECT r.status FROM assets a LEFT JOIN rights r ON r.id=a.rights_id WHERE a.id=?", (asset_id,))
     return (row["status"] if row and row["status"] else "unknown")
+
+
+def rights_record(db, asset_id) -> dict:
+    """Bản chụp đầy đủ quyền sử dụng (trạng thái, chủ sở hữu, chứng từ, giấy phép) để neo vào bản duyệt."""
+    row = db.one("SELECT r.status, r.category, r.holder, r.evidence_path, r.license_url FROM assets a "
+                 "LEFT JOIN rights r ON r.id=a.rights_id WHERE a.id=?", (asset_id,))
+    if not row:
+        return {"status": "missing"}
+    return {k: row[k] for k in ("status", "category", "holder", "evidence_path", "license_url")}
+
+
+def commercial_rights_issue(rec) -> str:
+    """Rỗng nếu đủ điều kiện thương mại; ngược lại là lý do."""
+    if rec.get("status") not in OK_COMMERCIAL:
+        return f"quyền '{rec.get('status') or 'unknown'}'"
+    if not (rec.get("holder") or "").strip():
+        return "thiếu chủ sở hữu"
+    if not (rec.get("evidence_path") or "").strip():
+        return "thiếu chứng từ quyền sử dụng"
+    return ""
