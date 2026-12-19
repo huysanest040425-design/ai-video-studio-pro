@@ -1,4 +1,4 @@
-# AI VIDEO STUDIO PRO · bản 0.1.8 (G1.1)
+# AI VIDEO STUDIO PRO · bản 0.1.9 (G1.1)
 
 Phần mềm dựng video trên Windows, giao diện tiếng Việt, chạy offline, **không cần API, 0 đồng**.
 

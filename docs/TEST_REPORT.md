@@ -1,7 +1,7 @@
-# TEST_REPORT · bản 0.1.8
+# TEST_REPORT · bản 0.1.9
 
 Nhật ký thô của lần chạy từ đúng tệp ZIP phát hành nằm cùng thư mục kết quả trên AI-HUB (TEST_RUN_LINUX.txt, TEST_REPORT_LINUX.json, DOCTOR_LINUX.json, kèm hash ZIP).
-Danh sách 117 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
+Danh sách 118 bài bắt buộc: tests/expected_tests.txt. selftest tính CHƯA ĐẠT nếu có bài lỗi, bị bỏ qua, lỗi teardown hoặc thiếu bài bắt buộc.
 
 **Windows 10/11: CHƯA CHẠY** (chưa có máy Windows kết nối; KIEM_TRA_MAY.ps1 chưa được chạy ở đâu).
 
@@ -38,3 +38,9 @@ Nhóm bài mới ở 0.1.7 (5 bài, cả 5 báo lỗi khi chạy trên mã 0.1.6
 
 Nhóm bài mới ở 0.1.8 (4 bài, cả 4 báo lỗi khi chạy trên mã 0.1.7):
 - P1-02: dòng quyền trong CSDL cũ có chứng từ chỉ là 'ref:' hoặc 'generated:' (rỗng hoặc toàn khoảng trắng sau dấu hai chấm) → bản duyệt thương mại hết hiệu lực, duyệt lại bị từ chối với lời nhắc nhập lại chứng từ.
+
+Thử trên Windows thật (máy ảo GitHub Actions, Windows Server 2025 10.0.26100, Windows PowerShell 5.1, Python 3.12.10, FFmpeg 9.1 cài qua Chocolatey) với bản 0.1.8: cài đặt khóa hash + pip check đạt, kiểm tra máy đạt, 116/117 bài đạt. Bài lỗi: hủy dựng trong 5 giây — FFmpeg cài qua Chocolatey là tệp "shim" chạy ffmpeg thật ở tiến trình con; kill tiến trình cha để lại tiến trình con giữ tệp nhật ký tạm, nên xóa tệp bị WinError 32.
+Sửa ở 0.1.9:
+- Dừng FFmpeg (hủy/quá thời gian) bằng taskkill /F /T trên Windows để dừng cả cây tiến trình; xóa tệp tạm có thử lại, không làm hỏng kết quả nếu Windows còn giữ khóa.
+- Bài thử liên kết chạy được cả khi Windows không có quyền Admin: thư mục dùng junction, tệp dùng liên kết cứng (cả hai đều phải bị từ chối).
+- Bài mới test_P0_real_directory_junction_refused: trên Windows tạo junction THẬT trong kho (trên Linux là symlink thư mục), phải bị từ chối, không ghi gì ra ngoài.

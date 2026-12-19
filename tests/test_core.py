@@ -14,6 +14,33 @@ from app.manifest import validate, ManifestError
 from app.textimg import demo_image, caption_overlay, CaptionTooLong
 
 
+def dir_link(link, target, junction=False):
+    """Liên kết thư mục cho bài thử. Windows không có quyền Admin không tạo được symlink: dùng junction (không cần Admin)."""
+    import os as _os
+    if junction and _os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+        return
+    try:
+        Path(link).symlink_to(target, target_is_directory=True)
+    except OSError:
+        if _os.name != "nt":
+            raise
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+
+
+def file_link(link, target):
+    """Liên kết tệp cho bài thử. Windows không có quyền Admin: dùng liên kết cứng (cũng phải bị từ chối)."""
+    import os as _os
+    try:
+        Path(link).symlink_to(target)
+    except OSError:
+        if _os.name != "nt":
+            raise
+        _os.link(target, link)
+
+
 def _small(ids, aspect="9:16", pid="t", n=2, ms=1000):
     m = demo_manifest(ids, aspect, pid)
     m["scenes"] = [dict(s, duration_ms=ms) for s in m["scenes"][:n]]
@@ -682,15 +709,15 @@ def test_P0_import_refuses_links_in_store(env, tmp_path, where):
     bait.write_bytes(b"giu nguyen")
     store = home / "assets" / "original"
     if where == "thu_muc_hash":
-        (store / digest[:2]).symlink_to(outside, target_is_directory=True)
+        dir_link((store / digest[:2]), outside)
     elif where == "vung_nhap":
-        (store / ".nhap").symlink_to(outside, target_is_directory=True)
+        dir_link((store / ".nhap"), outside)
     elif where == "kho_goc":
         sh.rmtree(store)
-        store.symlink_to(outside, target_is_directory=True)
+        dir_link(store, outside)
     else:
         (store / digest[:2]).mkdir()
-        (store / digest[:2] / (digest + ".png")).symlink_to(bait)
+        file_link((store / digest[:2] / (digest + ".png")), bait)
     before = _outside_snapshot(outside)
     with pytest.raises(AssetError, match="liên kết"):
         import_asset(db, home, src)
@@ -706,7 +733,7 @@ def test_P0_verify_asset_rejects_link_component(env, tmp_path):
     stored = Path(db.one("SELECT stored_path FROM assets WHERE id=?", (aid,))["stored_path"])
     outside = tmp_path / "ngoai"
     sh.move(str(stored.parent), str(outside))
-    stored.parent.symlink_to(outside, target_is_directory=True)  # nội dung y hệt nhưng nằm ngoài kho
+    dir_link(stored.parent, outside)  # nội dung y hệt nhưng nằm ngoài kho
     with pytest.raises(AssetError, match="liên kết"):
         verify_asset(db, aid)
 
@@ -717,7 +744,7 @@ def test_P0_export_staging_link_refused(env, tmp_path):
     jid, _ = jobs.enqueue(db, home, _small(ids, pid="lienket", n=1))
     outside = tmp_path / "ngoai_xuat"
     outside.mkdir()
-    (home / "exports" / ".staging").symlink_to(outside, target_is_directory=True)
+    dir_link((home / "exports" / ".staging"), outside)
     from app.safepath import UnsafePath
     with pytest.raises(UnsafePath):
         jobs.run_job(db, home, jid)
@@ -884,7 +911,7 @@ def test_P0_logs_link_nothing_written_outside(env, tmp_path):
     outside = tmp_path / "ngoai_log"
     outside.mkdir()
     sh.rmtree(home / "logs")
-    (home / "logs").symlink_to(outside, target_is_directory=True)
+    dir_link((home / "logs"), outside)
     from app.safepath import UnsafePath
     with pytest.raises(UnsafePath):
         jobs.run_job(db, home, jid)
@@ -901,9 +928,9 @@ def test_P0_staging_link_with_log_bait_untouched(env, tmp_path):
     bait = tmp_path / "moi.txt"
     bait.write_bytes(b"nguyen ven")
     st0 = bait.stat()
-    (home / "exports" / ".staging").symlink_to(outside, target_is_directory=True)
+    dir_link((home / "exports" / ".staging"), outside)
     for name in (f"job{jid:05d}.log",):
-        (home / "logs" / name).symlink_to(bait)
+        file_link((home / "logs" / name), bait)
     from app.safepath import UnsafePath
     with pytest.raises(UnsafePath):
         jobs.run_job(db, home, jid)
@@ -916,7 +943,7 @@ def test_P0_data_home_refuses_linked_subdir(tmp_path, monkeypatch):
     home.mkdir()
     outside = tmp_path / "ngoai_assets"
     outside.mkdir()
-    (home / "assets").symlink_to(outside, target_is_directory=True)
+    dir_link((home / "assets"), outside)
     monkeypatch.setenv("AIVSP_HOME", str(home))
     from app.paths import data_home
     from app.safepath import UnsafePath
@@ -930,7 +957,7 @@ def test_P0_log_append_refuses_link(tmp_path):
     bait = tmp_path / "moi.log"
     bait.write_bytes(b"x")
     link = tmp_path / "job.log"
-    link.symlink_to(bait)
+    file_link(link, bait)
     with pytest.raises((UnsafePath, OSError)):
         open_append(link)
     assert bait.read_bytes() == b"x"
@@ -1008,7 +1035,7 @@ def test_P0_demo_assets_not_written_through_links(env, tmp_path):
     src = home / "cache" / "demo_src"
     src.mkdir(parents=True, exist_ok=True)
     for name in ("demo_nen_1.png", "demo_nen_2.png", "demo_nen_3.png", "demo_nhac.wav"):
-        (src / name).symlink_to(bait)
+        file_link((src / name), bait)
     ids = make_demo_assets(db, home)
     assert len(ids) == 4
     assert bait.read_bytes() == b"giu nguyen" and bait.stat().st_mtime_ns == st0.st_mtime_ns
@@ -1022,7 +1049,7 @@ def test_P0_database_refuses_links(tmp_path, which):
     d.mkdir()
     bait = tmp_path / "moi.sqlite3"
     bait.write_bytes(b"")
-    (d / ("studio.sqlite3" + which)).symlink_to(bait)
+    file_link((d / ("studio.sqlite3" + which)), bait)
     with pytest.raises(UnsafePath):
         DB(d / "studio.sqlite3")
     assert bait.read_bytes() == b""
@@ -1036,7 +1063,7 @@ def test_P0_approval_json_not_written_through_link(env, tmp_path):
     bait = tmp_path / "moi.json"
     bait.write_bytes(b"giu nguyen")
     st0 = bait.stat()
-    (out / "approval.json").symlink_to(bait)
+    file_link((out / "approval.json"), bait)
     jobs.approve(db, jid, "Anh Huy", "technical", confirm=True)
     assert bait.read_bytes() == b"giu nguyen" and bait.stat().st_mtime_ns == st0.st_mtime_ns
     assert not (out / "approval.json").is_symlink()
@@ -1137,3 +1164,22 @@ def test_P1_legacy_empty_reference_fails_closed(env, tmp_path, legacy):
     assert not jobs.verify_approval(db, jid, "commercial")
     with pytest.raises(ValueError, match="trống"):
         jobs.approve(db, jid, "Anh Huy", "commercial", confirm=True, human_checks={k: True for k in jobs.HUMAN_CHECKS})
+
+
+
+# ---------------- Bản 0.1.9: kiểm trên Windows thật ----------------
+
+def test_P0_real_directory_junction_refused(env, tmp_path):
+    """Trên Windows dùng junction THẬT (trên Linux dùng symlink thư mục): thư mục hash trong kho trỏ ra ngoài -> từ chối."""
+    import hashlib
+    db, home = env
+    src = demo_image(tmp_path / "jn.png", 64, 64, "J")
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
+    outside = tmp_path / "ngoai_junction"
+    outside.mkdir()
+    dir_link(home / "assets" / "original" / digest[:2], outside, junction=True)
+    from app.safepath import is_link
+    assert is_link(home / "assets" / "original" / digest[:2])
+    with pytest.raises(AssetError, match="liên kết"):
+        import_asset(db, home, src)
+    assert list(outside.iterdir()) == []

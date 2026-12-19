@@ -50,6 +50,34 @@ def ffprobe_bin() -> str:
 _NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}  # không bật cửa sổ console
 
 
+def _kill_tree(p):
+    """Dừng tiến trình và mọi tiến trình con. Trên Windows, ffmpeg có thể là tệp shim (vd. cài qua Chocolatey)
+    tự chạy ffmpeg thật ở tiến trình con; chỉ kill tiến trình cha sẽ để lại tiến trình con giữ tệp nhật ký."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=15, **_NOWIN)
+        except Exception:
+            pass
+    if p.poll() is None:
+        p.kill()
+    try:
+        p.wait(10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _unlink_retry(path, tries=40):
+    """Windows giữ khóa tệp thêm một lúc sau khi tiến trình con thoát: thử xóa lại, không làm hỏng kết quả nếu vẫn kẹt."""
+    for _ in range(tries):
+        try:
+            Path(path).unlink(missing_ok=True)
+            return True
+        except PermissionError:
+            time.sleep(0.25)
+    return False
+
+
 def run(args, log_path=None, timeout=600, should_cancel=lambda: False, heartbeat=lambda: None, cwd=None):
     """Chạy ffmpeg; kiểm tra hủy mỗi 0,25 s, gọi heartbeat mỗi 10 s, dừng tiến trình khi hủy/timeout."""
     cmd = [ffmpeg_bin(), "-hide_banner", "-nostdin", "-y", *map(str, args)]
@@ -82,11 +110,10 @@ def run(args, log_path=None, timeout=600, should_cancel=lambda: False, heartbeat
                     last_hb = now
         finally:
             if p.poll() is None:
-                p.kill()
-                p.wait(10)
+                _kill_tree(p)
     err = tmp_err.read_text(encoding="utf-8", errors="replace") if tmp_err else ""
     if log:
-        tmp_err.unlink(missing_ok=True)
+        _unlink_retry(tmp_err)
         with open_append(log) as f:
             f.write("$ " + " ".join(cmd) + "\n" + err[-8000:] + f"\n[exit {p.returncode}]\n")
     if reason == "cancel":
@@ -128,8 +155,7 @@ def _capture(cmd, timeout, should_cancel=lambda: False):
                     raise FFmpegTimeout(f"{Path(cmd[0]).name} quá thời gian {timeout}s")
         finally:
             if p.poll() is None:
-                p.kill()
-                p.wait(10)
+                _kill_tree(p)
         out.seek(0)
         err.seek(0)
         return p.returncode, out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")

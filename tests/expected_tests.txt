@@ -23,6 +23,7 @@ tests/test_core.py::test_P0_import_refuses_links_in_store[vung_nhap]
 tests/test_core.py::test_P0_log_append_refuses_hard_link
 tests/test_core.py::test_P0_log_append_refuses_link
 tests/test_core.py::test_P0_logs_link_nothing_written_outside
+tests/test_core.py::test_P0_real_directory_junction_refused
 tests/test_core.py::test_P0_reference_media_rejected_offline
 tests/test_core.py::test_P0_staging_link_with_log_bait_untouched
 tests/test_core.py::test_P0_store_refuses_hard_linked_destination
