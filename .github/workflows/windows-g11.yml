@@ -33,7 +33,10 @@ jobs:
         shell: powershell
         run: |
           choco install ffmpeg -y --no-progress
-          ffmpeg -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $v = & ffmpeg -version 2>&1
+          Write-Host $v[0]
+          exit 0
       - name: Tạo gói từ đúng tag vào thư mục có dấu, khoảng trắng, nháy đơn
         shell: powershell
         run: |
@@ -85,7 +88,7 @@ jobs:
         shell: powershell
         run: |
           $o = Join-Path $env:RUNNER_TEMP "logs"; New-Item -ItemType Directory -Force -Path $o | Out-Null
-          Copy-Item -Path (Join-Path $env:APP_DIR "docs\*") -Destination $o -Recurse -Force -ErrorAction SilentlyContinue
+          if ($env:APP_DIR) { Copy-Item -Path (Join-Path $env:APP_DIR "docs\*") -Destination $o -Recurse -Force -ErrorAction SilentlyContinue }
           Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "DEFENDER_LOG.txt"), (Join-Path $env:RUNNER_TEMP "HASH_CHECK.txt") -Destination $o -ErrorAction SilentlyContinue
           "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)" | Out-File (Join-Path $o "ENV.txt") -Encoding utf8
           "PowerShell 5.1: $(powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')" | Out-File (Join-Path $o "ENV.txt") -Append -Encoding utf8
