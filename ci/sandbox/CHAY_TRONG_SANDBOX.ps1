@@ -5,7 +5,7 @@
   Không đụng máy chính. Kết quả ghi ra C:\KET_QUA (= C:\AIVSP_SANDBOX\KET_QUA trên máy chính).
   Dừng ngay (fail-closed) nếu: sai SHA256 gói, Defender không bật được bảo vệ thời gian thực, quét phát hiện mối đe dọa.
 #>
-param([switch]$ThuCI, [string]$InDir = "C:\VAO", [string]$OutDir = "C:\KET_QUA")
+param([switch]$ThuCI, [switch]$ThuKhongDefender, [string]$InDir = "C:\VAO", [string]$OutDir = "C:\KET_QUA")
 # -ThuCI: chạy thử kịch bản trên máy Windows Server của GitHub (không phải nghiệm thu): ghi nhận Defender nhưng không dừng, không ngắt mạng.
 $ErrorActionPreference = "Stop"
 $ZipName   = "AI_VIDEO_STUDIO_PRO_v0.1.9.zip"
@@ -26,6 +26,12 @@ function Check([string]$k, [bool]$ok, [string]$detail) {
   $Res.checks[$k] = [ordered]@{ ok = $ok; detail = $detail }
   Say ("{0} {1}: {2}" -f ($(if ($ok) { "DAT  " } else { "CHUA DAT" })), $k, $detail) $(if ($ok) { "Green" } else { "Red" })
 }
+$NoDefInside = $false
+function Note([string]$k, [string]$detail) {
+  # Hạng mục KHÔNG ÁP DỤNG: ghi riêng, không tính là ĐẠT (theo tiêu chí ChatGPT 21/12/2026)
+  $Res.checks[$k] = [ordered]@{ ok = $null; detail = $detail }
+  Say ("KHONG AP DUNG {0}: {1}" -f $k, $detail) "Yellow"
+}
 function Save { $Res.finished = (Get-Date).ToString("o"); $Res | ConvertTo-Json -Depth 6 | Out-File -LiteralPath (Join-Path $Out "KET_QUA_SANDBOX.json") -Encoding utf8 }
 function Stop-All([string]$why) {
   Check "DUNG_SOM" $false $why; Save; Write-Report
@@ -34,13 +40,15 @@ function Stop-All([string]$why) {
 }
 function Write-Report {
   $lines = @("BAO CAO THU NGHIEM AI VIDEO STUDIO PRO 0.1.9 TRONG WINDOWS SANDBOX", "Ma lan chay: $($Res.run)", "Bat dau: $($Res.started)  Ket thuc: $($Res.finished)", "")
-  foreach ($k in $Res.checks.Keys) { $c = $Res.checks[$k]; $lines += ("{0,-9} {1}: {2}" -f ($(if ($c.ok) { "DAT" } else { "CHUA DAT" })), $k, $c.detail) }
+  foreach ($k in $Res.checks.Keys) { $c = $Res.checks[$k]; $lines += ("{0,-13} {1}: {2}" -f ($(if ($null -eq $c.ok) { "KHONG AP DUNG" } elseif ($c.ok) { "DAT" } else { "CHUA DAT" })), $k, $c.detail) }
+  if ($NoDefInside) { $lines += ""; $lines += "Defender ben trong Sandbox: NOT AVAILABLE. Bang chung Defender MAY CHINH (bat buoc, anh Huy chup): Windows Security bat thoi gian thuc + cap nhat; quet thu muc VAO truoc khi mo Sandbox; quet thu muc KET_QUA sau khi chay." }
   $lines += ""; $lines += "Chi tiet: NHAT_KY_SANDBOX.txt, KET_QUA_SANDBOX.json, thu muc lan_chay_*, video\, anh\."
   $lines | Out-File -LiteralPath (Join-Path $Out "BAO_CAO_SANDBOX.txt") -Encoding utf8
 }
 function Refresh-Path { $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") }
 function Scan([string]$path, [string]$label) {
   # Fail-closed: không quét được hoặc phát hiện mối đe dọa => dừng (trừ chế độ -ThuCI chỉ ghi nhận)
+  if ($NoDefInside) { Note $label "Defender NOT AVAILABLE trong Sandbox; quet bang Defender may chinh"; return }
   try {
     Start-MpScan -ScanType CustomScan -ScanPath $path -ErrorAction Stop
     $t = Threats $Work
@@ -73,6 +81,8 @@ try {
 
   # ---------- 2. Defender: bật bảo vệ thời gian thực, cập nhật chữ ký ----------
   try {
+    # Chỉ khi thử trên CI: giả lập "không có Defender" để kiểm tra nhánh Sandbox (không bao giờ giả lập ĐẠT)
+    if ($ThuCI -and $ThuKhongDefender) { throw "Provider load failure (gia lap khi thu CI)" }
     $s = Get-MpComputerStatus
     if (-not $s.RealTimeProtectionEnabled) { Set-MpPreference -DisableRealtimeMonitoring $false; Start-Sleep 3; $s = Get-MpComputerStatus }
     try { Update-MpSignature -ErrorAction Stop; $upd = "da cap nhat" } catch { $upd = "khong cap nhat duoc: $($_.Exception.Message)" }
@@ -82,8 +92,17 @@ try {
       AntivirusSignatureLastUpdated = "$($s.AntivirusSignatureLastUpdated)"; update = $upd }
     $okDef = $s.AMServiceEnabled -and $s.AntivirusEnabled -and $s.RealTimeProtectionEnabled
     Check "Defender bat, thoi gian thuc" $okDef ("engine {0}, chu ky {1} ({2}), {3}" -f $s.AMEngineVersion, $s.AntivirusSignatureVersion, $s.AntivirusSignatureLastUpdated, $upd)
-  } catch { $okDef = $false; Check "Defender bat, thoi gian thuc" $false "khong doc duoc Defender: $($_.Exception.Message)" }
-  if (-not $okDef -and -not $ThuCI) { Stop-All "Defender khong bat duoc bao ve thoi gian thuc trong Sandbox" }
+  } catch {
+    $okDef = $false
+    if ($env:USERNAME -eq "WDAGUtilityAccount" -or ($ThuCI -and $ThuKhongDefender)) {
+      # Windows Sandbox không chạy Defender bên trong: ghi NOT AVAILABLE, Defender máy chính là hạng mục riêng (ChatGPT chấp thuận 21/12)
+      $NoDefInside = $true; $okDef = $true
+      $Res.defender = [ordered]@{ trong_sandbox = "NOT AVAILABLE"; loi = "$($_.Exception.Message.Trim())"
+        may_chinh = "BAT BUOC: anh chup Windows Security (thoi gian thuc bat, chu ky moi), quet VAO truoc va KET_QUA sau" }
+      Note "Defender trong Sandbox" "NOT AVAILABLE ($($_.Exception.Message.Trim())); dung Defender may chinh"
+    } else { Check "Defender bat, thoi gian thuc" $false "khong doc duoc Defender: $($_.Exception.Message)" }
+  }
+  if (-not $okDef -and -not $ThuCI) { Stop-All "Defender khong bat duoc bao ve thoi gian thuc" }
 
   # ---------- 3. Quét ZIP -> giải nén -> đối chiếu từng tệp -> quét thư mục ----------
   Scan $zip "Quet ZIP"
@@ -229,15 +248,22 @@ exit $code
   Check "Giao dien mo bang START_STUDIO.bat (tai khoan thuong)" ($gui.Count -ge 1) ("cua so: {0}" -f (($gui | ForEach-Object { "$($_.MainWindowTitle) [$($_.UserName)]" }) -join "; "))
 
   # ---------- 12. Defender lần cuối ----------
-  try {
+  if ($NoDefInside) { Note "Defender cuoi" "NOT AVAILABLE trong Sandbox; anh quet KET_QUA bang Defender may chinh" }
+  else { try {
     $s = Get-MpComputerStatus; $t = Threats $Work
     Check "Defender cuoi: van bat, khong phat hien" ($s.RealTimeProtectionEnabled -and $t.Count -eq 0) "thoi gian thuc $($s.RealTimeProtectionEnabled), phat hien $($t.Count)"
-  } catch { Check "Defender cuoi: van bat, khong phat hien" $false "khong doc duoc: $($_.Exception.Message)" }
+  } catch { Check "Defender cuoi: van bat, khong phat hien" $false "khong doc duoc: $($_.Exception.Message)" } }
 } catch {
   Check "LOI_KICH_BAN" $false "$($_.Exception.Message) (dong $($_.InvocationInfo.ScriptLineNumber))"
 }
 Save; Write-Report
-$fail = @($Res.checks.Values | Where-Object { -not $_.ok }).Count
+$fail = @($Res.checks.Values | Where-Object { $_.ok -eq $false }).Count
 Say ("XONG. {0} muc, {1} chua dat. Ket qua o C:\AIVSP_SANDBOX\KET_QUA tren may chinh." -f $Res.checks.Count, $fail) $(if ($fail) { "Yellow" } else { "Green" })
 Say "Anh xem cua so AI VIDEO STUDIO PRO dang mo (neu co), roi gui Claude: BAO_CAO_SANDBOX.txt va anh trong thu muc anh\." "Cyan"
+if ($NoDefInside) {
+  $Res.ket_luan = "CHUA DU DE NGHIEM THU: thieu bang chung Defender may chinh"
+  Say "CHUA DU DE NGHIEM THU cho den khi co bang chung Defender MAY CHINH: anh chup Windows Security, ket qua quet VAO (truoc) va KET_QUA (sau)." "Yellow"
+  Say "KHONG mo hay chay tep nao trong KET_QUA tren may chinh." "Yellow"
+  Save
+}
 if ($ThuCI) { exit $fail } else { Read-Host "Nhan Enter de dong cua so nay (Sandbox van mo de anh xem)" | Out-Null }
