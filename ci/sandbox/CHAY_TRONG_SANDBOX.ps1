@@ -179,7 +179,7 @@ exit $code
   function Report-Tests([string]$mode, [string]$json) {
     if (-not (Test-Path $json)) { return "khong co TEST_REPORT" }
     $j = Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json
-    return "passed $($j.passed), failed $($j.failed), skipped $($j.skipped), run_id $($j.run_id)"
+    return "passed $($j.passed), failed $($j.failed), skipped $($j.skipped), run_id $($j.run_id), chua dat: $(@($j.not_passed) -join ' ')"
   }
 
   # ---------- 6. Lần 1: cài sạch ----------
