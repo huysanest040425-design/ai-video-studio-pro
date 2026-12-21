@@ -39,6 +39,18 @@ function Write-Report {
   $lines | Out-File -LiteralPath (Join-Path $Out "BAO_CAO_SANDBOX.txt") -Encoding utf8
 }
 function Refresh-Path { $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") }
+function Scan([string]$path, [string]$label) {
+  # Fail-closed: không quét được hoặc phát hiện mối đe dọa => dừng (trừ chế độ -ThuCI chỉ ghi nhận)
+  try {
+    Start-MpScan -ScanType CustomScan -ScanPath $path -ErrorAction Stop
+    $t = Threats $Work
+    Check $label ($t.Count -eq 0) "phat hien $($t.Count)"
+    if ($t.Count) { Stop-All "Defender phat hien moi de doa ($label)" }
+  } catch {
+    Check $label $false "khong quet duoc: $($_.Exception.Message)"
+    if (-not $ThuCI) { Stop-All "Defender khong quet duoc ($label)" }
+  }
+}
 function Threats([string]$under) {
   $t = Get-MpThreatDetection -ErrorAction Stop | Where-Object { ($_.Resources -join ";") -like "*$under*" }
   return @($t)
@@ -74,9 +86,7 @@ try {
   if (-not $okDef -and -not $ThuCI) { Stop-All "Defender khong bat duoc bao ve thoi gian thuc trong Sandbox" }
 
   # ---------- 3. Quét ZIP -> giải nén -> đối chiếu từng tệp -> quét thư mục ----------
-  Start-MpScan -ScanType CustomScan -ScanPath $zip
-  $t = Threats $Work; Check "Quet ZIP" ($t.Count -eq 0) "phat hien $($t.Count)"
-  if ($t.Count) { Stop-All "Defender phat hien moi de doa trong ZIP" }
+  Scan $zip "Quet ZIP"
   New-Item -ItemType Directory -Force -Path $AppParent | Out-Null
   Expand-Archive -LiteralPath $zip -DestinationPath $AppParent -Force
   $want = @{}
@@ -88,9 +98,7 @@ try {
   $bad = @($want.Keys | Where-Object { $have[$_] -ne $want[$_] }); $extra = @($have.Keys | Where-Object { -not $want.ContainsKey($_) })
   Check "Doi chieu tung tep" ($bad.Count -eq 0 -and $extra.Count -eq 0 -and $want.Count -gt 0) "$($want.Count) tep, sai/thieu $($bad.Count), thua $($extra.Count)"
   if ($bad.Count -or $extra.Count) { Stop-All "tep giai nen khong khop danh sach SHA256" }
-  Start-MpScan -ScanType CustomScan -ScanPath $App
-  $t = Threats $Work; Check "Quet thu muc giai nen" ($t.Count -eq 0) "phat hien $($t.Count)"
-  if ($t.Count) { Stop-All "Defender phat hien moi de doa trong thu muc" }
+  Scan $App "Quet thu muc giai nen"
   Save
 
   # ---------- 4. Chuẩn bị máy (quyền quản trị của Sandbox, giống anh tự cài Python + FFmpeg) ----------
@@ -110,7 +118,7 @@ try {
   $ffGot = (Get-FileHash -LiteralPath $ff -Algorithm SHA256).Hash.ToLower()
   Check "SHA256 FFmpeg (gyan.dev)" ($ffGot -eq $ffWant) $ffGot
   if ($ffGot -ne $ffWant) { Stop-All "SHA256 FFmpeg khong khop" }
-  Start-MpScan -ScanType CustomScan -ScanPath $ff
+  Scan $ff "Quet FFmpeg"
   Expand-Archive -LiteralPath $ff -DestinationPath "C:\Tools" -Force
   $ffBin = (Get-ChildItem "C:\Tools" -Directory | Where-Object Name -like "ffmpeg-*" | Select-Object -First 1).FullName + "\bin"
   [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "Machine") + ";$ffBin", "Machine")
@@ -217,9 +225,10 @@ exit $code
   Check "Giao dien mo bang START_STUDIO.bat (tai khoan thuong)" ($gui.Count -ge 1) ("cua so: {0}" -f (($gui | ForEach-Object { "$($_.MainWindowTitle) [$($_.UserName)]" }) -join "; "))
 
   # ---------- 12. Defender lần cuối ----------
-  $s = Get-MpComputerStatus
-  $t = Threats $Work
-  Check "Defender cuoi: van bat, khong phat hien" ($s.RealTimeProtectionEnabled -and $t.Count -eq 0) "thoi gian thuc $($s.RealTimeProtectionEnabled), phat hien $($t.Count)"
+  try {
+    $s = Get-MpComputerStatus; $t = Threats $Work
+    Check "Defender cuoi: van bat, khong phat hien" ($s.RealTimeProtectionEnabled -and $t.Count -eq 0) "thoi gian thuc $($s.RealTimeProtectionEnabled), phat hien $($t.Count)"
+  } catch { Check "Defender cuoi: van bat, khong phat hien" $false "khong doc duoc: $($_.Exception.Message)" }
 } catch {
   Check "LOI_KICH_BAN" $false "$($_.Exception.Message) (dong $($_.InvocationInfo.ScriptLineNumber))"
 }
