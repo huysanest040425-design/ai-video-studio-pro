@@ -28,4 +28,5 @@ jobs:
           $o = Join-Path $env:RUNNER_TEMP "KET_QUA"
           foreach ($f in "BAO_CAO_SANDBOX.txt", "NHAT_KY_SANDBOX.txt") { "===== $f"; Get-Content (Join-Path $o $f) -Encoding UTF8 -ErrorAction SilentlyContinue }
           Get-ChildItem $o -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          foreach ($d in Get-ChildItem $o -Directory -Filter "lan_chay_*") { "===== $($d.Name)"; Get-ChildItem $d.FullName -Filter "log_*" | ForEach-Object { Get-Content $_.FullName -Encoding UTF8 -Tail 25 } }
+          foreach ($d in Get-ChildItem $o -Directory -Filter "lan_chay_*") { "===== $($d.Name)"
+            foreach ($f in Get-ChildItem $d.FullName -Filter "*.txt") { "--- $($f.Name)"; Get-Content $f.FullName -Encoding UTF8 -Tail 60 } }

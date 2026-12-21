@@ -215,8 +215,12 @@ exit $code
 
   # ---------- 11. Mở giao diện bằng START_STUDIO.bat dưới tài khoản thường ----------
   Start-Process -FilePath "cmd.exe" -Credential $cred -LoadUserProfile -WorkingDirectory $App -ArgumentList "/c `"$App\START_STUDIO.bat`""
-  Start-Sleep 25
-  $gui = @(Get-Process pythonw -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -like "*\aivsp" })
+  $gui = @(); $seen = @()
+  foreach ($i in 1..10) { Start-Sleep 3
+    $all = @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -like "*\aivsp" })
+    $seen += ($all | ForEach-Object { "$($_.ProcessName)" }); $gui = @($all | Where-Object { $_.ProcessName -eq "pythonw" })
+    if ($gui.Count -and $i -ge 5) { break } }
+  Say ("Tien trinh cua aivsp da thay: " + (($seen | Sort-Object -Unique) -join ", "))
   New-Item -ItemType Directory -Force -Path (Join-Path $Out "anh") | Out-Null
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
