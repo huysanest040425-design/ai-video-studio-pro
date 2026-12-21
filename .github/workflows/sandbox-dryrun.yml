@@ -15,14 +15,23 @@ jobs:
           $in = Join-Path $env:RUNNER_TEMP "VAO"; New-Item -ItemType Directory -Force -Path $in | Out-Null
           Copy-Item ci/sandbox/* $in
           Get-FileHash (Join-Path $in "AI_VIDEO_STUDIO_PRO_v0.1.9.zip") -Algorithm SHA256 | Format-List
-          # VAO chi doc, nhu thu muc anh xa ReadOnly trong Sandbox
-          icacls $in /deny "*S-1-1-0:(OI)(CI)(WD,AD,WEA,WA,D,DC)" | Out-Host
+          # VAO chi doc: dat thuoc tinh ReadOnly va ghi lai ma bam de so sau khi chay
+          Get-ChildItem $in -File | ForEach-Object { $_.IsReadOnly = $true }
+          Get-ChildItem $in -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash) $([IO.Path]::GetFileName($_.Path))" } | Set-Content (Join-Path $env:RUNNER_TEMP "vao_truoc.txt")
       - name: Chay kich ban bang Windows PowerShell 5.1 (che do -ThuCI, gia lap Sandbox khong co Defender)
         shell: cmd
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%GITHUB_WORKSPACE%\ci\sandbox\CHAY_TRONG_SANDBOX.ps1" -ThuCI -ThuKhongDefender -InDir "%RUNNER_TEMP%\VAO" -OutDir "%RUNNER_TEMP%\KET_QUA"
           echo EXIT=%ERRORLEVEL%
           exit /b 0
+      - name: Kiem tra VAO khong bi thay doi
+        if: always()
+        shell: pwsh
+        run: |
+          $in = Join-Path $env:RUNNER_TEMP "VAO"
+          $sau = Get-ChildItem $in -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash) $([IO.Path]::GetFileName($_.Path))" }
+          $truoc = Get-Content (Join-Path $env:RUNNER_TEMP "vao_truoc.txt")
+          if (Compare-Object $truoc $sau) { "VAO_THAY_DOI"; exit 1 } else { "VAO_NGUYEN_VEN ($($sau.Count) tep)" }
       - name: In ket qua
         if: always()
         shell: pwsh
