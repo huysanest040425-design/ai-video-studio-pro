@@ -16,7 +16,7 @@ jobs:
           Copy-Item ci/sandbox/* $in
           Get-FileHash (Join-Path $in "AI_VIDEO_STUDIO_PRO_v0.1.9.zip") -Algorithm SHA256 | Format-List
           # VAO chi doc, nhu thu muc anh xa ReadOnly trong Sandbox
-          icacls $in /deny "*S-1-1-0:(OI)(CI)(W,D,DC,WD,AD)" | Out-Host
+          icacls $in /deny "*S-1-1-0:(OI)(CI)(WD,AD,WEA,WA,D,DC)" | Out-Host
       - name: Chay kich ban bang Windows PowerShell 5.1 (che do -ThuCI, gia lap Sandbox khong co Defender)
         shell: cmd
         run: |
