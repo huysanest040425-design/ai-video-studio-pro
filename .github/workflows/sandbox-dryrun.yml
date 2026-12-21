@@ -1,0 +1,31 @@
+name: chay-thu-kich-ban-sandbox
+on:
+  push:
+    branches: [ci-sandbox]
+  workflow_dispatch:
+jobs:
+  dryrun:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Chuan bi thu muc VAO
+        shell: pwsh
+        run: |
+          $in = Join-Path $env:RUNNER_TEMP "VAO"; New-Item -ItemType Directory -Force -Path $in | Out-Null
+          Copy-Item ci/sandbox/* $in
+          Get-FileHash (Join-Path $in "AI_VIDEO_STUDIO_PRO_v0.1.9.zip") -Algorithm SHA256 | Format-List
+      - name: Chay kich ban bang Windows PowerShell 5.1 (che do -ThuCI)
+        shell: cmd
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%GITHUB_WORKSPACE%\ci\sandbox\CHAY_TRONG_SANDBOX.ps1" -ThuCI -InDir "%RUNNER_TEMP%\VAO" -OutDir "%RUNNER_TEMP%\KET_QUA"
+          echo EXIT=%ERRORLEVEL%
+          exit /b 0
+      - name: In ket qua
+        if: always()
+        shell: pwsh
+        run: |
+          $o = Join-Path $env:RUNNER_TEMP "KET_QUA"
+          foreach ($f in "BAO_CAO_SANDBOX.txt", "NHAT_KY_SANDBOX.txt") { "===== $f"; Get-Content (Join-Path $o $f) -Encoding UTF8 -ErrorAction SilentlyContinue }
+          Get-ChildItem $o -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          foreach ($d in Get-ChildItem $o -Directory -Filter "lan_chay_*") { "===== $($d.Name)"; Get-ChildItem $d.FullName -Filter "log_*" | ForEach-Object { Get-Content $_.FullName -Encoding UTF8 -Tail 25 } }

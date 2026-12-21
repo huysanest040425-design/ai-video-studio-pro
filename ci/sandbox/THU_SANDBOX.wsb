@@ -1,0 +1,21 @@
+<Configuration>
+  <Networking>Default</Networking>
+  <MemoryInMB>6144</MemoryInMB>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\AIVSP_SANDBOX\VAO</HostFolder>
+      <SandboxFolder>C:\VAO</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\AIVSP_SANDBOX\KET_QUA</HostFolder>
+      <SandboxFolder>C:\KET_QUA</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>cmd.exe /c start "AI VIDEO STUDIO PRO - thu nghiem" powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\VAO\CHAY_TRONG_SANDBOX.ps1</Command>
+  </LogonCommand>
+</Configuration>
