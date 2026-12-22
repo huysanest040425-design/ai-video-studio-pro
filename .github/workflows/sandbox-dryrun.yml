@@ -18,10 +18,26 @@ jobs:
           # VAO chi doc: dat thuoc tinh ReadOnly va ghi lai ma bam de so sau khi chay
           Get-ChildItem $in -File | ForEach-Object { $_.IsReadOnly = $true }
           Get-ChildItem $in -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash) $([IO.Path]::GetFileName($_.Path))" } | Set-Content (Join-Path $env:RUNNER_TEMP "vao_truoc.txt")
+      - name: Bang chung Defender may chinh - TRUOC (quet VAO)
+        shell: cmd
+        run: |
+          mkdir "%RUNNER_TEMP%\GOC" 2>nul
+          xcopy /E /I /Q "%RUNNER_TEMP%\VAO" "%RUNNER_TEMP%\GOC\VAO"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%GITHUB_WORKSPACE%\ci\sandbox\KIEM_DEFENDER_MAY_CHINH.ps1" -Buoc Truoc -Goc "%RUNNER_TEMP%\GOC" -ThuCI
+          echo EXIT=%ERRORLEVEL%
+          exit /b 0
       - name: Chay kich ban bang Windows PowerShell 5.1 (che do -ThuCI, gia lap Sandbox khong co Defender)
         shell: cmd
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%GITHUB_WORKSPACE%\ci\sandbox\CHAY_TRONG_SANDBOX.ps1" -ThuCI -ThuKhongDefender -InDir "%RUNNER_TEMP%\VAO" -OutDir "%RUNNER_TEMP%\KET_QUA"
+          echo EXIT=%ERRORLEVEL%
+          exit /b 0
+      - name: Bang chung Defender may chinh - SAU (quet KET_QUA)
+        if: always()
+        shell: cmd
+        run: |
+          xcopy /E /I /Q "%RUNNER_TEMP%\KET_QUA" "%RUNNER_TEMP%\GOC\KET_QUA"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%GITHUB_WORKSPACE%\ci\sandbox\KIEM_DEFENDER_MAY_CHINH.ps1" -Buoc Sau -Goc "%RUNNER_TEMP%\GOC" -ThuCI
           echo EXIT=%ERRORLEVEL%
           exit /b 0
       - name: Kiem tra VAO khong bi thay doi
@@ -37,7 +53,8 @@ jobs:
         shell: pwsh
         run: |
           $o = Join-Path $env:RUNNER_TEMP "KET_QUA"
-          foreach ($f in "BAO_CAO_SANDBOX.txt", "NHAT_KY_SANDBOX.txt") { "===== $f"; Get-Content (Join-Path $o $f) -Encoding UTF8 -ErrorAction SilentlyContinue }
+          foreach ($d in Get-ChildItem $o -Directory -Filter "sandbox-*") { foreach ($f in "BAO_CAO_SANDBOX.txt", "KET_QUA_SANDBOX.json") { "===== $($d.Name)\$f"; Get-Content (Join-Path $d.FullName $f) -Encoding UTF8 -ErrorAction SilentlyContinue } }
+          foreach ($f in Get-ChildItem (Join-Path $env:RUNNER_TEMP "GOC") -Filter "BANG_CHUNG_DEFENDER_*.txt") { "===== $($f.Name)"; Get-Content $f.FullName -Encoding UTF8 -TotalCount 25 }
           Get-ChildItem $o -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
           foreach ($d in Get-ChildItem $o -Directory -Filter "lan_chay_*") { "===== $($d.Name)"
             foreach ($f in Get-ChildItem $d.FullName -Filter "*.txt") { "--- $($f.Name)"; Get-Content $f.FullName -Encoding UTF8 -Tail 60 } }

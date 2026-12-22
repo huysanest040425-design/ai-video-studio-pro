@@ -18,10 +18,13 @@ $AppParent = Join-Path $Work "Thư mục thử O'Brien có dấu"
 $App = Join-Path $AppParent "AI_VIDEO_STUDIO_PRO_v0.1.9"
 $UOut = Join-Path $Work "out"
 $Stamp = Get-Date -Format yyyyMMdd-HHmmss
-$Res = [ordered]@{ run = "sandbox-$Stamp"; started = (Get-Date).ToString("o"); checks = [ordered]@{} }
+$Res = [ordered]@{ run = "sandbox-$Stamp"; kit_sha256 = ""; started = (Get-Date).ToString("o"); ket_thuc = $false; checks = [ordered]@{} }
+# Mỗi lần chạy một thư mục riêng trong KET_QUA (không lẫn kết quả giữa các lần chạy)
+$Out = Join-Path $OutDir $Res.run
 New-Item -ItemType Directory -Force -Path $Out, $Work, $UOut | Out-Null
+try { $Res.kit_sha256 = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLower() } catch { }
 $Log = Join-Path $Out "NHAT_KY_SANDBOX.txt"
-function Say([string]$m, [string]$c = "Gray") { $l = "[$(Get-Date -Format HH:mm:ss)] $m"; Write-Host $l -ForegroundColor $c; $l | Out-File -LiteralPath $Log -Append -Encoding utf8 }
+function Say([string]$m, [string]$c = "Gray") { $l = "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")] [$($Res.run)] $m"; Write-Host $l -ForegroundColor $c; $l | Out-File -LiteralPath $Log -Append -Encoding utf8 }
 function Check([string]$k, [bool]$ok, [string]$detail) {
   $Res.checks[$k] = [ordered]@{ ok = $ok; detail = $detail }
   Say ("{0} {1}: {2}" -f ($(if ($ok) { "DAT  " } else { "CHUA DAT" })), $k, $detail) $(if ($ok) { "Green" } else { "Red" })
@@ -32,10 +35,11 @@ function Note([string]$k, [string]$detail) {
   $Res.checks[$k] = [ordered]@{ ok = $null; detail = $detail }
   Say ("KHONG AP DUNG {0}: {1}" -f $k, $detail) "Yellow"
 }
-function Save { $Res.finished = (Get-Date).ToString("o"); $Res | ConvertTo-Json -Depth 6 | Out-File -LiteralPath (Join-Path $Out "KET_QUA_SANDBOX.json") -Encoding utf8 }
+function Save { $Res.saved_at = (Get-Date).ToString("o"); $Res | ConvertTo-Json -Depth 6 | Out-File -LiteralPath (Join-Path $Out "KET_QUA_SANDBOX.json") -Encoding utf8 }
 function Stop-All([string]$why) {
-  Check "DUNG_SOM" $false $why; Save; Write-Report
-  Say "DA DUNG: $why. Gui cho Claude tep BAO_CAO_SANDBOX.txt trong C:\AIVSP_SANDBOX\KET_QUA." "Red"
+  Check "DUNG_SOM" $false $why
+  $Res.finished = (Get-Date).ToString("o"); $Res.ket_thuc = "DUNG_SOM"; Save; Write-Report
+  Say "DA DUNG: $why. Gui cho Claude tep BAO_CAO_SANDBOX.txt trong C:\AIVSP_SANDBOX\KET_QUA\$($Res.run)." "Red"
   if (-not $ThuCI) { Read-Host "Nhan Enter de dong cua so (Sandbox van mo)" | Out-Null }; exit 1
 }
 function Write-Report {
@@ -217,6 +221,7 @@ exit $code
   if (-not $ThuCI) { Get-NetAdapter | Disable-NetAdapter -Confirm:$false; Start-Sleep 5 }
   $online = $true; try { Invoke-WebRequest -Uri "https://pypi.org" -UseBasicParsing -TimeoutSec 8 | Out-Null } catch { $online = $false }
   Check "Da ngat mang" (-not $online) "truy cap pypi.org: $online"
+  if ($online -and -not $ThuCI) { Stop-All "khong ngat duoc mang trong Sandbox: khong chay phan kiem thu khong mang" }
 
   # ---------- 10. Không mạng: kiểm thử lại + 4 video demo ----------
   $r = As-User "offline_selftest"
@@ -226,11 +231,22 @@ exit $code
   $vids = Join-Path $Out "video"; New-Item -ItemType Directory -Force -Path $vids | Out-Null
   $outs = Select-String -LiteralPath "$UOut\log_demo.txt" -Pattern '^Xong: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
   $n = 0; $qa = @()
+  $PkgFiles = @("video.mp4", "subtitles.srt", "thumbnail.png", "caption.txt", "qa_report.json", "project_manifest.json")
+  $pkgOk = 0
   foreach ($o in $outs) { $n++; $name = Split-Path $o -Leaf
-    Copy-Item (Join-Path $o "video.mp4") (Join-Path $vids "$name.mp4") -ErrorAction SilentlyContinue
-    Copy-Item (Join-Path $o "qa_report.json") (Join-Path $vids "$name.qa_report.json") -ErrorAction SilentlyContinue
-    $q = Get-Content (Join-Path $o "qa_report.json") -Raw -Encoding UTF8 | ConvertFrom-Json; $qa += "$name=$($q.technical_pass)" }
-  Check "Khong mang: 4 video demo 9:16/16:9/4:5/1:1" ($r.code -eq 0 -and $n -eq 4 -and @($qa | Where-Object { $_ -match "=False" }).Count -eq 0) ("ma {0}; {1}" -f $r.code, ($qa -join ", "))
+    # Chép NGUYÊN gói 6 tệp và đối chiếu SHA256 với project_manifest.json
+    $dst = Join-Path $vids $name; New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    foreach ($pf in $PkgFiles) { Copy-Item -LiteralPath (Join-Path $o $pf) -Destination (Join-Path $dst $pf) -ErrorAction SilentlyContinue }
+    $have = @($PkgFiles | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }).Count
+    $bad = 0
+    try { $pm = Get-Content (Join-Path $dst "project_manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+      foreach ($p in $pm.files_sha256.PSObject.Properties) {
+        $h = (Get-FileHash -LiteralPath (Join-Path $dst $p.Name) -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
+        if (-not $h -or $h.ToLower() -ne "$($p.Value)".ToLower()) { $bad++ } } } catch { $bad++ }
+    $q = Get-Content (Join-Path $dst "qa_report.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($have -eq 6 -and $bad -eq 0) { $pkgOk++ }
+    $qa += "$name=$($q.technical_pass) ($have/6 tep, sai hash $bad)" }
+  Check "Khong mang: 4 video demo 9:16/16:9/4:5/1:1" ($r.code -eq 0 -and $n -eq 4 -and $pkgOk -eq 4 -and @($qa | Where-Object { $_ -match "=False" }).Count -eq 0) ("ma {0}; {1}" -f $r.code, ($qa -join ", "))
 
   # ---------- 11. Mở giao diện bằng START_STUDIO.bat dưới tài khoản thường ----------
   Start-Process -FilePath "cmd.exe" -Credential $cred -LoadUserProfile -WorkingDirectory $App -ArgumentList "/c `"$App\START_STUDIO.bat`""
@@ -256,9 +272,10 @@ exit $code
 } catch {
   Check "LOI_KICH_BAN" $false "$($_.Exception.Message) (dong $($_.InvocationInfo.ScriptLineNumber))"
 }
+$Res.finished = (Get-Date).ToString("o"); $Res.ket_thuc = $true
 Save; Write-Report
 $fail = @($Res.checks.Values | Where-Object { $_.ok -eq $false }).Count
-Say ("XONG. {0} muc, {1} chua dat. Ket qua o C:\AIVSP_SANDBOX\KET_QUA tren may chinh." -f $Res.checks.Count, $fail) $(if ($fail) { "Yellow" } else { "Green" })
+Say ("XONG. {0} muc, {1} chua dat. Ket qua o C:\AIVSP_SANDBOX\KET_QUA\$($Res.run) tren may chinh." -f $Res.checks.Count, $fail) $(if ($fail) { "Yellow" } else { "Green" })
 Say "Anh xem cua so AI VIDEO STUDIO PRO dang mo (neu co), roi gui Claude: BAO_CAO_SANDBOX.txt va anh trong thu muc anh\." "Cyan"
 if ($NoDefInside) {
   $Res.ket_luan = "CHUA DU DE NGHIEM THU: thieu bang chung Defender may chinh"
