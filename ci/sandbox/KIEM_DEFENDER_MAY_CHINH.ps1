@@ -2,8 +2,16 @@
 # Chi doc trang thai Defender va quet thu muc. KHONG tat, KHONG doi cai dat, KHONG them ngoai le, KHONG chay tep nao.
 # Cach dung:  TRUOC khi mo Sandbox: chay voi -Buoc Truoc  (quet C:\AIVSP_SANDBOX\VAO)
 #             SAU khi Sandbox chay xong: chay voi -Buoc Sau (quet C:\AIVSP_SANDBOX\KET_QUA)
-param([ValidateSet("Truoc", "Sau")][string]$Buoc = "Truoc", [string]$Goc = "C:\AIVSP_SANDBOX", [switch]$ThuCI)
+param([ValidateSet("", "Truoc", "Sau")][string]$Buoc = "", [string]$Goc = "C:\AIVSP_SANDBOX", [switch]$ThuCI)
 $ErrorActionPreference = "Stop"
+if (-not $Buoc) {
+  Write-Host "AI VIDEO STUDIO PRO - ghi bang chung Defender tren may chinh"
+  Write-Host "  1 = TRUOC khi mo Sandbox (quet thu muc VAO)"
+  Write-Host "  2 = SAU khi Sandbox chay xong (quet thu muc KET_QUA)"
+  $c = Read-Host "Anh go 1 hoac 2 roi bam Enter"
+  $Buoc = if ($c -eq "2") { "Sau" } elseif ($c -eq "1") { "Truoc" } else { "" }
+  if (-not $Buoc) { Write-Host "Chua chon 1 hoac 2, khong lam gi."; Read-Host "Nhan Enter de dong"; exit 1 }
+}
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
   # Can quyen quan tri chi de DOC danh sach ngoai le cua Defender; Windows se hoi anh dong y
