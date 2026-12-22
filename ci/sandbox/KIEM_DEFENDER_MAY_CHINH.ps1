@@ -2,8 +2,9 @@
 # Chi doc trang thai Defender va quet thu muc. KHONG tat, KHONG doi cai dat, KHONG them ngoai le, KHONG chay tep nao.
 # Cach dung:  TRUOC khi mo Sandbox: chay voi -Buoc Truoc  (quet C:\AIVSP_SANDBOX\VAO)
 #             SAU khi Sandbox chay xong: chay voi -Buoc Sau (quet C:\AIVSP_SANDBOX\KET_QUA)
-param([ValidateSet("", "Truoc", "Sau")][string]$Buoc = "", [string]$Goc = "C:\AIVSP_SANDBOX", [switch]$ThuCI)
+param([string]$Buoc = "", [string]$Goc = "C:\AIVSP_SANDBOX", [switch]$ThuCI)
 $ErrorActionPreference = "Stop"
+if ($Buoc -and $Buoc -notin @("Truoc", "Sau")) { Write-Host "Buoc phai la Truoc hoac Sau"; exit 1 }
 if (-not $Buoc) {
   Write-Host "AI VIDEO STUDIO PRO - ghi bang chung Defender tren may chinh"
   Write-Host "  1 = TRUOC khi mo Sandbox (quet thu muc VAO)"
