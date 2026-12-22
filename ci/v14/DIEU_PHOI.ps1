@@ -1,4 +1,4 @@
-﻿﻿#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # AI VIDEO STUDIO PRO 0.1.9 - BO THU V14 (phieu T-20261219-003, G1.1 Windows)
 # Anh Huy chi can bam BAT_DAU.cmd mot lan. Kich ban nay tu lam het:
 #   1. BAT_DAU.cmd kiem SHA256 cua tep nay; tep nay kiem SHA256 4 tep con lai va kiem noi dung BAT_DAU.cmd
