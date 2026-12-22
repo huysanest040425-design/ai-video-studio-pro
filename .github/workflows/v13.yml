@@ -23,6 +23,7 @@ jobs:
           if ($LASTEXITCODE -ne 1) { "CA_AM_KHONG_DUNG"; exit 1 }
           if (Get-ChildItem $g -Directory) { "CA_AM_DA_TAO_THU_MUC"; exit 1 }
           "CA_AM_DAT: dung truoc khi tao thu muc hay chay gi"
+          exit 0
       - name: Chay DIEU_PHOI.ps1 (che do -ThuCI, gia lap Sandbox bang tien trinh nen)
         shell: cmd
         run: |
