@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+﻿﻿#Requires -Version 5.1
 # AI VIDEO STUDIO PRO 0.1.9 - BO THU V14 (phieu T-20261219-003, G1.1 Windows)
 # Anh Huy chi can bam BAT_DAU.cmd mot lan. Kich ban nay tu lam het:
 #   1. BAT_DAU.cmd kiem SHA256 cua tep nay; tep nay kiem SHA256 4 tep con lai va kiem noi dung BAT_DAU.cmd
@@ -32,10 +32,10 @@ $PhaiDat = @("Windows client 10/11", "PowerShell 5.1", "SHA256 ZIP", "Doi chieu 
 $DefTrong = @{ "Defender trong Sandbox" = "Defender bat, thoi gian thuc"; "Quet ZIP" = "Quet ZIP"; "Quet thu muc giai nen" = "Quet thu muc giai nen"; "Quet FFmpeg" = "Quet FFmpeg"; "Defender cuoi" = "Defender cuoi: van bat, khong phat hien" }
 $PkgFiles = @("video.mp4", "subtitles.srt", "thumbnail.png", "caption.txt", "qa_report.json", "project_manifest.json")
 
-$script:NK = $null; $script:Goc = $null; $script:Loi = New-Object System.Collections.Generic.List[string]
+$script:NhatKyDieuPhoi = $null; $script:Goc = $null; $script:Loi = New-Object System.Collections.Generic.List[string]
 function B([string]$m, [string]$c = "White") {
   $l = "[{0}] {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $m; Write-Host $l -ForegroundColor $c
-  if ($script:NK) { $l | Out-File -LiteralPath $script:NK -Append -Encoding utf8 }
+  if ($script:NhatKyDieuPhoi) { $l | Out-File -LiteralPath $script:NhatKyDieuPhoi -Append -Encoding utf8 }
 }
 function Dung([string]$why) {
   if ($script:Goc) { throw "V14DUNG: $why" }
@@ -154,8 +154,8 @@ function DongGoi([string]$goc, $th) {
   if (Test-Path -LiteralPath (Join-Path $goc "KET_QUA")) { Copy-Item -LiteralPath (Join-Path $goc "KET_QUA") -Destination $ho -Recurse }
   Get-ChildItem -LiteralPath $goc -File | Where-Object { $_.Name -like "BANG_CHUNG_DEFENDER_*.txt" -or $_.Extension -eq ".wsb" } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $ho }
   B "Dong goi ho so (nhat ky dieu phoi dong lai tai day)..."
-  $nk = $script:NK; $script:NK = $null
-  if ($nk -and (Test-Path -LiteralPath $nk)) { Copy-Item -LiteralPath $nk -Destination $ho }
+  $nkdp = $script:NhatKyDieuPhoi; $script:NhatKyDieuPhoi = $null
+  if ($nkdp -and (Test-Path -LiteralPath $nkdp)) { Copy-Item -LiteralPath $nkdp -Destination $ho }
   $ma = Join-Path $ho "SHA256_HO_SO.txt"
   $lst = @(Get-ChildItem -LiteralPath $ho -Recurse -File | Sort-Object FullName | ForEach-Object { "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.FullName.Substring($ho.Length + 1) })
   $lst | Out-File -LiteralPath $ma -Encoding utf8
@@ -198,7 +198,7 @@ if (-not $ThuCI) {
 $Stamp = Get-Date -Format yyyyMMdd-HHmmss
 $Goc = Join-Path $GocCha "AIVSP_V14_$Stamp"; $Vao = Join-Path $Goc "VAO"; $KQ = Join-Path $Goc "KET_QUA"
 New-Item -ItemType Directory -Force -Path $Vao, $KQ | Out-Null
-$script:Goc = $Goc; $script:NK = Join-Path $Goc "NHAT_KY_DIEU_PHOI.txt"
+$script:Goc = $Goc; $script:NhatKyDieuPhoi = Join-Path $Goc "NHAT_KY_DIEU_PHOI.txt"
 $sbStarted = $false; $ourPids = @(); $preIds = @((SbProcs) | ForEach-Object { $_.Id })
 try {
   B "Bat dau bo thu V14. Thu muc: $Goc"
@@ -249,8 +249,8 @@ try {
     if (-not $ThuCI) { foreach ($p in (SbProcs)) { if ($p.Id -notin $preIds -and $p.Id -notin $ourPids) { $ourPids += $p.Id } } }
     $run = Get-ChildItem -LiteralPath $KQ -Directory -Filter "sandbox-*" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
     if ($run) {
-      $nk = Join-Path $run.FullName "NHAT_KY_SANDBOX.txt"
-      if (Test-Path -LiteralPath $nk) { $l = Get-Content -LiteralPath $nk -Encoding UTF8 -Tail 1 -ErrorAction SilentlyContinue; if ($l -and $l -ne $last) { Write-Host "  sandbox: $l" -ForegroundColor DarkGray; $last = $l } }
+      $sbNhatKy = Join-Path $run.FullName "NHAT_KY_SANDBOX.txt"
+      if (Test-Path -LiteralPath $sbNhatKy) { $l = Get-Content -LiteralPath $sbNhatKy -Encoding UTF8 -Tail 1 -ErrorAction SilentlyContinue; if ($l -and $l -ne $last) { Write-Host "  sandbox: $l" -ForegroundColor DarkGray; $last = $l } }
       $jp = Join-Path $run.FullName "KET_QUA_SANDBOX.json"
       if (Test-Path -LiteralPath $jp) { try { $j = Get-Content -LiteralPath $jp -Raw -Encoding UTF8 | ConvertFrom-Json; if (($j.PSObject.Properties.Name -contains "ket_thuc") -and ($j.ket_thuc -ne $false)) { $done = $true; continue } } catch { } }
     }

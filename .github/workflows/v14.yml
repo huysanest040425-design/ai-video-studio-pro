@@ -62,7 +62,9 @@ jobs:
           $r = Get-ChildItem (Join-Path $env:RUNNER_TEMP "GOC") -Directory | Select-Object -First 1
           $ho = Join-Path $r.FullName "HO_SO_$($r.Name)"
           Get-Content (Join-Path $ho "TONG_HOP_V14.txt") -Encoding UTF8
-          "===== NHAT_KY_DIEU_PHOI"; Get-Content (Join-Path $ho "NHAT_KY_DIEU_PHOI.txt") -Encoding UTF8
+          "===== HO_SO (cap goc)"; Get-ChildItem $ho | ForEach-Object { "  $($_.Name)" }
+          $nkp = Join-Path $ho "NHAT_KY_DIEU_PHOI.txt"
+          "===== NHAT_KY_DIEU_PHOI"; $nkt = if (Test-Path $nkp) { Get-Content $nkp -Encoding UTF8 -Raw } else { "" }; $nkt
           "===== BANG_CHUNG (dau)"; Get-ChildItem $ho -Filter "BANG_CHUNG_DEFENDER_*.txt" | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Encoding UTF8 -TotalCount 22 }
           $run = Get-ChildItem (Join-Path $r.FullName "KET_QUA") -Directory -Filter "sandbox-*"
           $j = Get-Content (Join-Path $run[0].FullName "KET_QUA_SANDBOX.json") -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -81,6 +83,12 @@ jobs:
           $sl = @(Get-Content (Join-Path $ho "SHA256_HO_SO.txt") | Where-Object { $_ })
           "zip: $($ze.Count) tep; SHA256_HO_SO: $($sl.Count) dong (zip = dong + 1)"
           if ($ze.Count -ne $sl.Count + 1) { $bad += "so tep zip khac danh sach" }
+          if (-not $nkt) { $bad += "thieu NHAT_KY_DIEU_PHOI.txt trong ho so" }
+          elseif ($nkt -notmatch "Bat dau bo thu V14" -or $nkt -notmatch "Buoc 5/6" -or $nkt -notmatch "Dong goi ho so") { $bad += "NHAT_KY_DIEU_PHOI thieu dong dau/giua/cuoi" }
+          $goc = @(Get-ChildItem $ho -File | ForEach-Object { $_.Name } | Where-Object { $_ -notmatch '^(TONG_HOP_V14\.txt|SHA256_HO_SO\.txt|NHAT_KY_DIEU_PHOI\.txt|THU_SANDBOX_V14\.wsb|BANG_CHUNG_DEFENDER_(TRUOC|SAU)_[0-9-]+\.txt)$' })
+          if ($goc.Count) { $bad += "tep la o cap goc ho so: $($goc -join ', ')" }
+          $nhiem = @(Get-ChildItem $ho -Recurse -Filter "NHAT_KY_SANDBOX.txt" | Where-Object { (Get-Content $_.FullName -Raw -Encoding UTF8) -match "Buoc [3-6]/6|Dong goi ho so" })
+          if ($nhiem.Count) { $bad += "nhat ky dieu phoi lan vao NHAT_KY_SANDBOX ($($nhiem.Count) tep)" }
           if ($bad.Count) { "CHAY_DAY_DU_HONG: $($bad -join ', ')"; exit 1 }; "CHAY_DAY_DU_DAT (dung du kien cho che do CI)"; exit 0
       - name: "Ca am 5-7: thieu tep video / thieu bang chung / sai kit_sha256 -> CHUA DAT voi ly do dung"
         run: |
