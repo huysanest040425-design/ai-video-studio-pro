@@ -1,0 +1,102 @@
+name: thu-bo-thu-v14
+on:
+  push:
+    branches: [ci-v13]
+  workflow_dispatch:
+jobs:
+  v14:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ma bam sau checkout
+        run: Get-ChildItem ci/v14 -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" }
+      - name: "Ca am 1: BAT_DAU.cmd voi DIEU_PHOI.ps1 bi sua -> dung, khong chay gi"
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "K1"; New-Item -ItemType Directory -Force $d | Out-Null; Copy-Item ci/v14/* $d
+          Add-Content (Join-Path $d "DIEU_PHOI.ps1") "# sua"
+          $o = cmd /c "echo.| `"$d\BAT_DAU.cmd`"" 2>&1; $c = $LASTEXITCODE; $o
+          if ($c -ne 1 -or -not ($o -match "DUNG")) { "CA_AM_1_HONG (ma $c)"; exit 1 }
+          if (Get-ChildItem C:\ -Directory -Filter "AIVSP_V14_*" -ErrorAction SilentlyContinue) { "CA_AM_1_DA_TAO_THU_MUC"; exit 1 }
+          "CA_AM_1_DAT"
+          # doi chung duong: dong kiem cua BAT_DAU khop voi DIEU_PHOI.ps1 goc
+          $h = (Select-String -Path ci/v14/BAT_DAU.cmd -Pattern 'set "H=([0-9a-f]{64})"').Matches[0].Groups[1].Value
+          cmd /c "certutil -hashfile `"$PWD\ci\v14\DIEU_PHOI.ps1`" SHA256 | findstr /i /x `"$h`" >nul"
+          if ($LASTEXITCODE -ne 0) { "DOI_CHUNG_BAT_HONG"; exit 1 }; "DOI_CHUNG_BAT_DAT"
+          exit 0
+      - name: "Ca am 2: CHAY_TRONG_SANDBOX.ps1 bi sua -> DIEU_PHOI dung truoc khi tao thu muc"
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "K2"; New-Item -ItemType Directory -Force $d | Out-Null; Copy-Item ci/v14/* $d
+          Add-Content (Join-Path $d "CHAY_TRONG_SANDBOX.ps1") "# sua"
+          $g = Join-Path $env:RUNNER_TEMP "G2"; New-Item -ItemType Directory -Force $g | Out-Null
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $d "DIEU_PHOI.ps1") -ThuCI -GocCha $g; $c = $LASTEXITCODE
+          if ($c -ne 1 -or (Get-ChildItem $g -Directory)) { "CA_AM_2_HONG"; exit 1 }; "CA_AM_2_DAT"; exit 0
+      - name: "Ca am 3: BAT_DAU.cmd bi sua noi dung -> DIEU_PHOI dung"
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "K3"; New-Item -ItemType Directory -Force $d | Out-Null; Copy-Item ci/v14/* $d
+          (Get-Content (Join-Path $d "BAT_DAU.cmd") -Raw).Replace("Bam dup", "Bam DUP") | Set-Content (Join-Path $d "BAT_DAU.cmd") -NoNewline
+          $g = Join-Path $env:RUNNER_TEMP "G3"; New-Item -ItemType Directory -Force $g | Out-Null
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $d "DIEU_PHOI.ps1") -ThuCI -GocCha $g; $c = $LASTEXITCODE
+          if ($c -ne 1 -or (Get-ChildItem $g -Directory)) { "CA_AM_3_HONG"; exit 1 }; "CA_AM_3_DAT"; exit 0
+      - name: "Ca am 4: Defender may chinh khong dat (may GitHub tat thoi gian thuc) -> khong mo Sandbox, van co ho so"
+        run: |
+          $g = Join-Path $env:RUNNER_TEMP "G4"; New-Item -ItemType Directory -Force $g | Out-Null
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/v14/DIEU_PHOI.ps1 -ThuCI -GocCha $g; $c = $LASTEXITCODE
+          $r = Get-ChildItem $g -Directory | Select-Object -First 1
+          $sb = @(Get-ChildItem (Join-Path $r.FullName "KET_QUA") -Directory -ErrorAction SilentlyContinue)
+          $z = @(Get-ChildItem $r.FullName -Filter "HO_SO_*.zip")
+          $t = Get-Content (Join-Path $r.FullName "HO_SO_$($r.Name)\TONG_HOP_V14.txt") -Encoding UTF8
+          $t | Select-String "LY DO|KET LUAN"
+          if ($c -ne 1 -or $sb.Count -ne 0 -or $z.Count -ne 1 -or -not ($t -match "Defender may chinh khong dat truoc")) { "CA_AM_4_HONG (ma $c, sandbox $($sb.Count), zip $($z.Count))"; exit 1 }
+          "CA_AM_4_DAT"; exit 0
+      - name: "Chay day du (-ThuCI -ThuBoQuaCong, gia lap Sandbox bang tien trinh nen)"
+        run: |
+          $g = Join-Path $env:RUNNER_TEMP "GOC"; New-Item -ItemType Directory -Force $g | Out-Null
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/v14/DIEU_PHOI.ps1 -ThuCI -ThuBoQuaCong -GocCha $g
+          "EXIT=$LASTEXITCODE"; exit 0
+      - name: "Kiem ket qua chay day du"
+        run: |
+          $r = Get-ChildItem (Join-Path $env:RUNNER_TEMP "GOC") -Directory | Select-Object -First 1
+          $ho = Join-Path $r.FullName "HO_SO_$($r.Name)"
+          Get-Content (Join-Path $ho "TONG_HOP_V14.txt") -Encoding UTF8
+          "===== NHAT_KY_DIEU_PHOI"; Get-Content (Join-Path $ho "NHAT_KY_DIEU_PHOI.txt") -Encoding UTF8
+          "===== BANG_CHUNG (dau)"; Get-ChildItem $ho -Filter "BANG_CHUNG_DEFENDER_*.txt" | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Encoding UTF8 -TotalCount 22 }
+          $run = Get-ChildItem (Join-Path $r.FullName "KET_QUA") -Directory -Filter "sandbox-*"
+          $j = Get-Content (Join-Path $run[0].FullName "KET_QUA_SANDBOX.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+          $vid = @(Get-ChildItem (Join-Path $run[0].FullName "video") -Recurse -File)
+          $t = Get-Content (Join-Path $ho "TONG_HOP_V14.txt") -Encoding UTF8 -Raw
+          $kit = (Get-FileHash ci/v14/CHAY_TRONG_SANDBOX.ps1 -Algorithm SHA256).Hash.ToLower()
+          "run=$($run.Count) ket_thuc=$($j.ket_thuc) kit=$($j.kit_sha256 -eq $kit) video=$($vid.Count)"
+          $j.checks.PSObject.Properties | Where-Object { $_.Name -in "Da ngat mang", "Khong mang: 4 video demo 9:16/16:9/4:5/1:1", "Giao dien mo bang START_STUDIO.bat (tai khoan thuong)" } | ForEach-Object { "$($_.Name): ok=$($_.Value.ok) | $($_.Value.detail)" }
+          $bad = @()
+          if ($run.Count -ne 1) { $bad += "so lan chay" }; if ($j.ket_thuc -ne $true) { $bad += "ket_thuc" }; if ($j.kit_sha256 -ne $kit) { $bad += "kit_sha256" }; if ($vid.Count -ne 24) { $bad += "24 tep" }
+          if ($t -notmatch "CHE DO THU TREN GITHUB") { $bad += "thieu dong CHE DO THU" }; if ($t -match "KET LUAN BO THU V14: DAT") { $bad += "CI KET LUAN DAT (cam)" }
+          if ($t -notmatch "goi video.*24/24" -and $t -notmatch "4 goi, 24/24") { $bad += "dong goi video" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = Get-ChildItem $r.FullName -Filter "HO_SO_*.zip" | Select-Object -First 1
+          $ze = @([IO.Compression.ZipFile]::OpenRead($z.FullName).Entries | Where-Object { -not $_.FullName.EndsWith("\") -and -not $_.FullName.EndsWith("/") })
+          $sl = @(Get-Content (Join-Path $ho "SHA256_HO_SO.txt") | Where-Object { $_ })
+          "zip: $($ze.Count) tep; SHA256_HO_SO: $($sl.Count) dong (zip = dong + 1)"
+          if ($ze.Count -ne $sl.Count + 1) { $bad += "so tep zip khac danh sach" }
+          if ($bad.Count) { "CHAY_DAY_DU_HONG: $($bad -join ', ')"; exit 1 }; "CHAY_DAY_DU_DAT (dung du kien cho che do CI)"; exit 0
+      - name: "Ca am 5-7: thieu tep video / thieu bang chung / sai kit_sha256 -> CHUA DAT voi ly do dung"
+        run: |
+          $r = Get-ChildItem (Join-Path $env:RUNNER_TEMP "GOC") -Directory | Select-Object -First 1
+          $cases = @(
+            @{ n = "5_thieu_video"; act = { param($x) Get-ChildItem (Join-Path $x "KET_QUA") -Recurse -Filter "video.mp4" | Select-Object -First 1 | Remove-Item -Force }; want = "thieu: video.mp4" },
+            @{ n = "6_thieu_bang_chung"; act = { param($x) Get-ChildItem $x -Filter "BANG_CHUNG_DEFENDER_SAU_*.txt" | Remove-Item -Force }; want = "thieu BANG_CHUNG_DEFENDER_SAU" },
+            @{ n = "7_sai_kit_sha"; act = { param($x) $f = Get-ChildItem (Join-Path $x "KET_QUA") -Recurse -Filter "KET_QUA_SANDBOX.json" | Select-Object -First 1; $s = Get-Content $f.FullName -Raw -Encoding UTF8; ($s -replace '"kit_sha256":\s*"[0-9a-f]{64}"', '"kit_sha256": "0000000000000000000000000000000000000000000000000000000000000000"') | Set-Content $f.FullName -Encoding UTF8 }; want = "kit_sha256 khong dung" }
+          )
+          $fail = 0
+          foreach ($c in $cases) {
+            $x = Join-Path $env:RUNNER_TEMP ("C_" + $c.n); Copy-Item $r.FullName $x -Recurse
+            & $c.act $x
+            $o = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/v14/DIEU_PHOI.ps1 -ThuCI -ChiTongHop $x 2>&1 | Out-String; $code = $LASTEXITCODE
+            $ok = ($code -eq 2) -and $o.Contains("LY DO CHUA DAT") -and $o.Contains($c.want)
+            "CA_AM_$($c.n): ma $code, co ly do '$($c.want)': $($o.Contains($c.want)) => $(if ($ok) { 'DAT' } else { 'HONG' })"
+            if (-not $ok) { $fail++; $o }
+          }
+          if ($fail) { exit 1 }; exit 0
